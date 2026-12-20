@@ -1,0 +1,5 @@
+sounddevice>=0.5
+numpy>=2.0
+fastapi>=0.110
+uvicorn[standard]>=0.30
+gradio>=5.0

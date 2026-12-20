@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Music Party</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #111214;
+    --card: #1b1d21;
+    --line: #2c3037;
+    --fg: #e9ecf1;
+    --muted: #8b93a1;
+    --accent: #4f8cff;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body {
+    margin: 0; min-height: 100vh; background: var(--bg); color: var(--fg);
+    font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    display: flex; justify-content: center; padding: 28px 18px 40px;
+  }
+  main { width: 100%; max-width: 420px; }
+  header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 20px; }
+  h1 { font-size: 20px; font-weight: 600; margin: 0; letter-spacing: -0.01em; }
+  .pill {
+    font-size: 12px; padding: 4px 10px; border-radius: 999px;
+    background: var(--card); border: 1px solid var(--line); color: var(--muted);
+  }
+  .pill.ok { color: #7ee2a8; border-color: #24543a; }
+  .pill.warn { color: #ffc46b; border-color: #5c4520; }
+  button.primary {
+    width: 100%; padding: 16px; border-radius: 14px; border: 0;
+    background: var(--accent); color: #fff; font-size: 16px; font-weight: 600;
+    cursor: pointer; margin-bottom: 12px;
+  }
+  button.primary:disabled { background: #24344f; color: #8fa6c8; cursor: default; }
+  button.ghost {
+    width: 100%; padding: 12px; border-radius: 12px; border: 1px solid var(--line);
+    background: transparent; color: var(--fg); font-size: 14px; cursor: pointer;
+    margin-bottom: 16px;
+  }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 16px; }
+  .stat {
+    background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+    padding: 10px 12px; display: flex; flex-direction: column; gap: 2px;
+  }
+  .stat span { font-size: 12px; color: var(--muted); }
+  .stat b { font-size: 15px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .hint {
+    font-size: 13px; color: var(--fg); background: var(--card);
+    border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; margin: 0 0 18px;
+    min-height: 44px;
+  }
+  label.row { display: block; margin-bottom: 16px; }
+  label.row > span {
+    display: flex; justify-content: space-between; font-size: 13px; color: var(--muted);
+    margin-bottom: 8px;
+  }
+  label.row em { font-style: normal; color: var(--fg); font-variant-numeric: tabular-nums; }
+  input[type=range] { width: 100%; accent-color: var(--accent); }
+  .foot { font-size: 12px; color: var(--muted); margin: 0; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Music Party</h1>
+    <span id="pill" class="pill">idle</span>
+  </header>
+
+  <button id="startBtn" class="primary">Tap to join audio</button>
+  <button id="testBtn" class="ghost" hidden>Play a test beep</button>
+
+  <p id="hint" class="hint">Tap the button above to start audio.</p>
+
+  <section class="grid">
+    <div class="stat"><span>clock offset</span><b id="offset">—</b></div>
+    <div class="stat"><span>round trip</span><b id="rtt">—</b></div>
+    <div class="stat"><span>chunks received</span><b id="chunks">0</b></div>
+    <div class="stat"><span>chunks played</span><b id="played">0</b></div>
+    <div class="stat"><span>late / skipped</span><b id="late">0</b></div>
+    <div class="stat"><span>playout lead</span><b id="lead">—</b></div>
+    <div class="stat"><span>audio context</span><b id="ctxstate">—</b></div>
+    <div class="stat"><span>player mode</span><b id="mode">—</b></div>
+    <div class="stat"><span>volume</span><b id="volNow">100%</b></div>
+  </section>
+
+  <label class="row">
+    <span>Sync offset <em id="calibVal">0 ms</em></span>
+    <input id="calib" type="range" min="-100" max="100" step="1" value="0">
+  </label>
+
+  <label class="row">
+    <span>Volume <em id="volVal">100%</em></span>
+    <input id="vol" type="range" min="0" max="100" step="1" value="100">
+  </label>
+
+  <p class="foot">A positive sync offset makes this device play later. Keep this tab open and the screen on.</p>
+</main>
+<script src="/app.js?v=11"></script>
+</body>
+</html>
