@@ -200,7 +200,6 @@ class AudioEngine:
         # --- microphone FX chain (sound-card style: gain, bass, treble, echo) -----
         self.mic_fx: dict[str, float] = {
             "gain": 1.0,         # 0..2 linear
-            "low_cut_hz": 0.0,   # 0..200 Hz high-pass (rumble / handling noise)
             "bass_db": 0.0,      # -12..+12 dB low shelf (~180 Hz)
             "treble_db": 0.0,    # -12..+12 dB high shelf (~3.5 kHz)
             "echo_level": 0.0,   # 0..1 wet level of the echo
@@ -213,13 +212,6 @@ class AudioEngine:
         self._echo_wp = 0
         self._fx_lp_bass = np.zeros(self.channels, dtype=np.float64)
         self._fx_lp_treble = np.zeros(self.channels, dtype=np.float64)
-        self._fx_hp_x = np.zeros(self.channels, dtype=np.float64)
-        self._fx_hp_y = np.zeros(self.channels, dtype=np.float64)
-        # --- optional music EQ (tone controls on the captured music) --------------
-        # Flat (both 0 dB) is a hard bypass -> the music stays bit-exact.
-        self.music_eq: dict[str, float] = {"bass_db": 0.0, "treble_db": 0.0}
-        self._eq_state = np.zeros((4, self.channels), dtype=np.float64)  # bass z1,z2 / treble z1,z2
-        self._eq_coef: tuple | None = None
         self._tone_thread: threading.Thread | None = None
         self._tone_stop: threading.Event | None = None
         self._tone_t = 0.0
@@ -279,7 +271,6 @@ class AudioEngine:
         return HEADER.pack(seq, len(block), playout_ms) + pcm
 
     def _push(self, indata: np.ndarray) -> None:
-        indata = self._eq_music(indata)  # optional music tone controls (Flat = bypass)
         frames = len(indata)
         t = now_ms()
         pending_item = None
@@ -389,7 +380,6 @@ class AudioEngine:
         """Update microphone FX parameters (any subset of ``self.mic_fx`` keys)."""
         limits = {
             "gain": (0.0, 2.0),
-            "low_cut_hz": (0.0, 200.0),
             "bass_db": (-12.0, 12.0),
             "treble_db": (-12.0, 12.0),
             "echo_level": (0.0, 1.0),
@@ -405,88 +395,7 @@ class AudioEngine:
 
     def mic_fx_neutral(self) -> bool:
         f = self.mic_fx
-        return (
-            f["gain"] == 1.0
-            and f.get("low_cut_hz", 0.0) == 0.0
-            and f["bass_db"] == 0.0
-            and f["treble_db"] == 0.0
-            and f["echo_level"] == 0.0
-        )
-
-    # --------------------------------------------------------------- music EQ
-    def set_music_eq(self, **kwargs: float) -> dict:
-        """Optional tone controls for the music (bass / treble shelves, ±12 dB).
-
-        Flat (0 / 0) is a hard bypass: captured music stays bit-exact."""
-        with self._fx_lock:
-            for k, v in kwargs.items():
-                if k in self.music_eq:
-                    self.music_eq[k] = max(-12.0, min(12.0, float(v)))
-            self._eq_coef = None
-            if self.music_eq["bass_db"] == 0.0 and self.music_eq["treble_db"] == 0.0:
-                self._eq_state.fill(0.0)
-            return dict(self.music_eq)
-
-    def _eq_coefficients(self, bass_db: float, treble_db: float) -> tuple:
-        """RBJ biquad shelf coefficients (normalised by a0) for bass and treble."""
-        def shelf(f0: float, db: float, high: bool):
-            A = 10.0 ** (db / 40.0)
-            w0 = 2.0 * math.pi * f0 / self.sr
-            cw, sw = math.cos(w0), math.sin(w0)
-            alpha = sw / 2.0 * math.sqrt(2.0)
-            sA = math.sqrt(A)
-            if high:
-                b0 = A * ((A + 1) + (A - 1) * cw + 2 * sA * alpha)
-                b1 = -2 * A * ((A - 1) + (A + 1) * cw)
-                b2 = A * ((A + 1) + (A - 1) * cw - 2 * sA * alpha)
-                a0 = (A + 1) - (A - 1) * cw + 2 * sA * alpha
-                a1 = 2 * ((A - 1) - (A + 1) * cw)
-                a2 = (A + 1) - (A - 1) * cw - 2 * sA * alpha
-            else:
-                b0 = A * ((A + 1) - (A - 1) * cw + 2 * sA * alpha)
-                b1 = 2 * A * ((A - 1) - (A + 1) * cw)
-                b2 = A * ((A + 1) - (A - 1) * cw - 2 * sA * alpha)
-                a0 = (A + 1) + (A - 1) * cw + 2 * sA * alpha
-                a1 = -2 * ((A - 1) + (A + 1) * cw)
-                a2 = (A + 1) + (A - 1) * cw - 2 * sA * alpha
-            return (b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0)
-
-        return shelf(120.0, bass_db, False), shelf(4000.0, treble_db, True)
-
-    def _eq_music(self, block: np.ndarray) -> np.ndarray:
-        """Apply the music EQ to a captured block. Flat returns ``block`` untouched."""
-        bass_db, treble_db = self.music_eq["bass_db"], self.music_eq["treble_db"]
-        if bass_db == 0.0 and treble_db == 0.0:
-            return block
-        coef = self._eq_coef
-        if coef is None:
-            coef = self._eq_coefficients(bass_db, treble_db)
-            self._eq_coef = coef
-        b_bass, b_tre = coef
-        bass_on = bass_db != 0.0
-        tre_on = treble_db != 0.0
-        y = np.empty_like(block)
-        for c in range(block.shape[1]):
-            z1b, z2b, z1t, z2t = (float(v) for v in self._eq_state[:, c])
-            col = block[:, c]
-            out = y[:, c]
-            for n in range(len(col)):
-                v = float(col[n])
-                if bass_on:
-                    o = b_bass[0] * v + z1b
-                    z1b = b_bass[1] * v - b_bass[3] * o + z2b
-                    z2b = b_bass[2] * v - b_bass[4] * o
-                    v = o
-                if tre_on:
-                    o = b_tre[0] * v + z1t
-                    z1t = b_tre[1] * v - b_tre[3] * o + z2t
-                    z2t = b_tre[2] * v - b_tre[4] * o
-                    v = o
-                out[n] = v
-            self._eq_state[:, c] = (z1b, z2b, z1t, z2t)
-        if len(y) and float(np.max(np.abs(y))) > 1.0:
-            y = soft_limit(y, SOFT_KNEE)
-        return np.ascontiguousarray(y, dtype=np.float32)
+        return f["gain"] == 1.0 and f["bass_db"] == 0.0 and f["treble_db"] == 0.0 and f["echo_level"] == 0.0
 
     def _process_mic(self, block: np.ndarray) -> np.ndarray:
         """Sound-card style mic chain: gain -> bass/treble shelves -> echo.
@@ -502,24 +411,6 @@ class AudioEngine:
         gain = f["gain"]
         if gain != 1.0:
             x = x * np.float32(gain)
-        hp_hz = f.get("low_cut_hz", 0.0)
-        if hp_hz > 0.0:
-            # one-pole high-pass: y[n] = a * (y[n-1] + x[n] - x[n-1])
-            a = math.exp(-2.0 * math.pi * hp_hz / self.sr)
-            y = np.empty_like(x)
-            for c in range(x.shape[1]):
-                px = float(self._fx_hp_x[c])
-                py = float(self._fx_hp_y[c])
-                col = x[:, c]
-                out = y[:, c]
-                for n in range(len(col)):
-                    v = float(col[n])
-                    py = a * (py + v - px)
-                    px = v
-                    out[n] = py
-                self._fx_hp_x[c] = px
-                self._fx_hp_y[c] = py
-            x = y
         bass_db, treble_db = f["bass_db"], f["treble_db"]
         if bass_db != 0.0 or treble_db != 0.0:
             a_b = 1.0 - math.exp(-2.0 * math.pi * 180.0 / self.sr)
@@ -991,7 +882,6 @@ class AudioEngine:
             "input_channels": self._in_ch,
             "mic_input": self.mic_name if self._mic_active else "",
             "mic_fx": dict(self.mic_fx),
-            "music_eq": dict(self.music_eq),
             "mic_delay_ms": self.mic_delay_ms,
             "mic_monitor_delay_ms": round(self._monitor_mic_delay_ms(), 1),
             "mic_phone_delay_ms": round(self._phone_mic_delay_ms(), 1),

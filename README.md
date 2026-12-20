@@ -32,8 +32,7 @@ System audio ──▶ BlackHole 2ch ──▶ 48 kHz ring buffer ──▶ +L m
   you hear is the original track, not a processed copy. All gains are capped at 100 %.
 - **Any input works** — BlackHole, a stereo interface, or a mono microphone (external USB mic, built-in mic): mono inputs are duplicated to stereo automatically.
 - **Karaoke Mix** — capture **BlackHole (system audio) and a microphone at the same time** and sum them, so you can sing over the music on every phone. The vocal has its **own delay M** (`Mic delay M` slider, 20–1000 ms, default 60), independent of the music delay L: the Mac speaker monitors your voice in near real time (M, never less than Mac output latency + 30 ms → 64.4 ms at default), while phones receive the vocal ≥ 250 ms ahead so it stays in sync with the music they play. A healthy mix shows `mix underruns 0` and `underruns 0`.
-- **Sound-card style Mic FX** — mic volume, Low cut / rumble filter (0–200 Hz), Bass (±12 dB), Treble (±12 dB), Echo level / delay / repeat, with one-click presets (Flat, Voice clarity, Karaoke echo, Deep echo, Bass boost).
-- **Music EQ (optional)** — Bass / Treble shelves (±12 dB) for the captured system audio, applied to the Mac speaker and all phones alike, with presets (Flat, Bass +5, Treble +3, Warm, Party). **Flat is a hard bypass — the music stays bit-exact.**
+- **Sound-card style Mic FX** — mic volume, Bass (±12 dB), Treble (±12 dB), Echo level / delay / repeat, with one-click presets (Flat, Karaoke echo, Deep echo, Bass boost).
 - **Simple HTTP API** for scripting (`GET /api/status`, `POST /api/volume`).
 - Single Python process, vanilla JS frontend, no build step.
 
