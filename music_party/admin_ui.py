@@ -31,7 +31,8 @@ def build_admin(engine: AudioEngine, hub: Hub, phone_url: str = "") -> gr.Blocks
                 f"**Mac path delay** · {s['target_fill_ms']:.1f} ms (output latency {s['mac_latency_ms']:.1f} ms)",
                 f"**Buffer fill** · {s['fill_ms']:.1f} ms",
                 f"**Speaker playback** · {play_state}",
-                f"**xruns in / out / underruns** · {s['xruns_in']} / {s['xruns_out']} / {s['underruns']}",
+                f"**xruns in / out / underruns** · {s['xruns_in']} / {s['xruns_out']} / {s['underruns']}"
+                f"  ·  timeline resyncs {s.get('resyncs', 0)}",
                 f"**Chunks captured** · {s['chunks']}",
                 f"**Phones connected** · {len(hub.clients)}",
                 f"**Master volume** · {hub.master * 100:.0f}%  ·  muted: {muted_names()}",
@@ -125,8 +126,10 @@ def build_admin(engine: AudioEngine, hub: Hub, phone_url: str = "") -> gr.Blocks
     # ------------------------------------------------------------------ handlers
     AUTO_MARGIN_MS = 250.0  # headroom kept below the earliest playout on every device
 
+    MIN_DELAY_MS = 100.0  # below this the Mac path starves and phones drop every chunk
+
     def on_delay(v: float) -> str:
-        engine.set_delay_ms(float(v))
+        engine.set_delay_ms(max(MIN_DELAY_MS, float(v)))
         return status_md()
 
     def on_auto_tune():
@@ -217,12 +220,12 @@ def build_admin(engine: AudioEngine, hub: Hub, phone_url: str = "") -> gr.Blocks
             with gr.Column(scale=1):
                 gr.Markdown("### Delay")
                 delay = gr.Slider(
-                    minimum=0,
+                    minimum=100,
                     maximum=1500,
                     value=float(engine.delay_ms),
                     step=5,
                     label="Global delay L (ms)",
-                    info="Mac speaker and phones all play at capture time + L. Release to apply.",
+                    info="Mac speaker and phones all play at capture time + L. Release to apply. Minimum 100 ms.",
                 )
                 auto_btn = gr.Button("Auto-tune L", variant="secondary")
                 auto_note = gr.Markdown("")

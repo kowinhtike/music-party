@@ -56,6 +56,20 @@ whose name contains "speaker" and skips virtual ones).
   `mac_delay_ms = max(20, L - mac_latency_ms)`. A slow PI controller
   (`corr = clamp(err / (target*20), ±0.01)`) absorbs clock drift.
   So the speaker is also at `t + L` (minus its own output latency).
+- **Timeline re-anchor**: `anchor_ms` is only valid while capture runs
+  continuously. After an input switch, pause, or restart, wall time advances
+  while `total_written` does not, so the stamped `playout_ms` drifts into the
+  past and browsers drop every chunk as late. Rule: whenever
+  `anchor_ms is None` (first block) or `|t - (anchor_ms + total_written/sr*1000)| > TIMELINE_RESYNC_MS (150 ms)`,
+  reset `anchor_ms = t - total_written/sr*1000` inside `_push`; also re-anchor
+  in `_start_input` (tone and stream). Each re-anchor increments
+  `EngineStats.resyncs` (shown in `/admin` status). Do not remove this or
+  "no sound after switching input" comes back.
+- **Minimum delay is 100 ms**: the Mac speaker path needs
+  `L - mac_latency_ms` (> ~35 ms) of ring fill; below that the output starves
+  (underruns) and phones get a negative lead. `on_delay` clamps to
+  `MIN_DELAY_MS = 100`; the slider minimum is 100. `mac_delay_ms` still has its
+  own `max(20, …)` floor for the low-level API.
 - Changing `L` at runtime (`set_delay_ms` → `_apply_delay_locked`) recomputes
   `mac_delay_ms` and shifts `playhead` so the new fill is reached immediately.
   Phones just receive the new `playout_ms` in subsequent chunks.

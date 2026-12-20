@@ -33,6 +33,7 @@ from . import devices
 HEADER = struct.Struct("<IId")  # seq, frames, playout_ms (16 bytes)
 
 MIN_MAC_DELAY_MS = 20.0
+TIMELINE_RESYNC_MS = 150.0  # re-pin the capture timeline when it drifts this far from wall clock
 SOFT_KNEE = 0.8  # above this the output is soft-limited to ±1.0 instead of clipping
 
 
@@ -62,6 +63,7 @@ class EngineStats:
     xruns_in: int = 0
     xruns_out: int = 0
     underruns: int = 0
+    resyncs: int = 0
     chunks: int = 0
 
 
@@ -149,6 +151,16 @@ class AudioEngine:
         self.playhead -= delta
         self.stats.target_ms = self.mac_delay_ms
 
+    def _timeline_lag_ms(self, t: float) -> float:
+        """How far the capture timeline (anchor + samples written) is behind wall clock ``t``."""
+        if self.anchor_ms is None:
+            return 0.0
+        return t - (self.anchor_ms + self.total_written / self.sr * 1000.0)
+
+    def _reanchor_locked(self, t: float) -> None:
+        """Pin sample index ``total_written`` to wall time ``t``. Caller holds ``self.lock``."""
+        self.anchor_ms = t - self.total_written / self.sr * 1000.0
+
     # ------------------------------------------------------------------ capture
     def _push(self, indata: np.ndarray) -> None:
         frames = len(indata)
@@ -156,7 +168,14 @@ class AudioEngine:
         with self.lock:
             pos = self.total_written
             if self.anchor_ms is None:
-                self.anchor_ms = t
+                self.anchor_ms = t - pos / self.sr * 1000.0
+            elif abs(self._timeline_lag_ms(t)) > TIMELINE_RESYNC_MS:
+                # The input stalled or was restarted (source/device change, xrun):
+                # total_written did not advance while wall time did, so playout_ms
+                # would drift into the past and phones would drop every chunk.
+                # Re-pin the timeline so playout is "now + L" again.
+                self.anchor_ms = t - pos / self.sr * 1000.0
+                self.stats.resyncs += 1
             start = pos % self.size
             end = start + frames
             if end <= self.size:
@@ -285,6 +304,8 @@ class AudioEngine:
             self._tone_stop = stop
             self._tone_thread = threading.Thread(target=self._tone_loop, args=(stop,), daemon=True, name="tone")
             self._tone_thread.start()
+            with self.lock:
+                self._reanchor_locked(now_ms())
             self._relock()
             return
         # A mono microphone is opened as 1 channel and duplicated to stereo in
@@ -303,6 +324,8 @@ class AudioEngine:
             callback=self._capture_cb,
         )
         self._in_stream.start()
+        with self.lock:
+            self._reanchor_locked(now_ms())
         self._relock()
 
     def _stop_input(self) -> None:
@@ -394,6 +417,7 @@ class AudioEngine:
             "xruns_in": self.stats.xruns_in,
             "xruns_out": self.stats.xruns_out,
             "underruns": self.stats.underruns,
+            "resyncs": self.stats.resyncs,
             "chunks": self.stats.chunks,
             "gain": self.gain,
             "muted": self.muted,

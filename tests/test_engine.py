@@ -4,7 +4,7 @@ import unittest
 
 import numpy as np
 
-from music_party.audio_engine import HEADER, SOFT_KNEE, soft_limit
+from music_party.audio_engine import HEADER, SOFT_KNEE, TIMELINE_RESYNC_MS, AudioEngine, soft_limit
 
 
 class ChunkHeaderTest(unittest.TestCase):
@@ -41,6 +41,33 @@ class SoftLimitTest(unittest.TestCase):
         self.assertEqual(y.shape, x.shape)
         self.assertTrue(np.all(y < 1.0))
         self.assertTrue(np.all(y > SOFT_KNEE))
+
+
+class TimelineAnchorTest(unittest.TestCase):
+    """The capture timeline (anchor + samples written) must track wall clock; after an
+    input stall/restart it is re-pinned so playout_ms stays "now + L"."""
+
+    def make_engine(self):
+        eng = AudioEngine.__new__(AudioEngine)  # no audio devices needed
+        eng.sr = 48000
+        eng.anchor_ms = 10_000.0
+        eng.total_written = 48000 * 3  # 3 s of audio written since the anchor
+        return eng
+
+    def test_lag_is_zero_when_on_time(self):
+        eng = self.make_engine()
+        self.assertAlmostEqual(eng._timeline_lag_ms(13_000.0), 0.0, places=6)
+
+    def test_lag_detects_stall(self):
+        eng = self.make_engine()
+        self.assertAlmostEqual(eng._timeline_lag_ms(14_500.0), 1_500.0, places=6)
+        self.assertGreater(eng._timeline_lag_ms(14_500.0), TIMELINE_RESYNC_MS)
+
+    def test_reanchor_pins_current_sample_to_now(self):
+        eng = self.make_engine()
+        eng._reanchor_locked(14_500.0)
+        self.assertAlmostEqual(eng.anchor_ms, 14_500.0 - 3_000.0, places=6)
+        self.assertAlmostEqual(eng._timeline_lag_ms(14_500.0), 0.0, places=6)
 
 
 if __name__ == "__main__":
