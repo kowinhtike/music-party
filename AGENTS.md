@@ -134,7 +134,7 @@ web/
                   fallback), soft clip, telemetry, HUD, resume logic
   worklet.js      PartyPlayer AudioWorkletProcessor (sample-accurate queue)
 data/
-  volumes.json    persisted per-IP volume trims + "__master__" (written by Hub, git-ignored)
+  volumes.json    persisted per-IP volume trims + "__master__" + "__mac__" (written by Hub, git-ignored)
 tests/
   test_engine.py  HEADER struct + soft_limit() unit tests
   test_hub.py     Hub volume model (trim × master, mute, solo, persistence) + HTTP API tests
@@ -185,7 +185,7 @@ Client → server (text JSON):
   - `{"solo": "<ip>"}` → `Hub.solo`
   - `{"mute": "<ip>"|"all", "muted": true|false}` → `Hub.set_muted`
   - `{"ip": "<ip>"|"all"|"mac"|"__mac__"|"speaker", "value": 0..1}` → device trim,
-    or Mac speaker gain (`engine.set_gain`)
+    or Mac speaker trim (`Hub.set_mac_trim`, effective = trim × master)
 
 ## 7. Volume model (important)
 
@@ -193,6 +193,10 @@ Client → server (text JSON):
   client IP in `data/volumes.json`. Mutes are **not** persisted (reset on restart).
 - `Hub.master` (0..1, persisted as `"__master__"` in the same file) scales every
   device equally, preserving relative balance: `effective = trim * master`.
+  This includes the **Mac speaker**: its slider is a trim (`Hub.mac_trim`,
+  persisted as `"__mac__"`) and `effective_mac = mac_trim * master` is pushed
+  to `engine.set_gain(hub.mac_gain)` whenever either changes (`set_mac_trim` /
+  `set_master`), so Master really moves all outputs together.
 - `Client.muted` (set by Mute / Solo / Mute all) forces `effective = 0`.
 - On connect, `Hub.attach` restores the saved trim and pushes the effective value.
 - The phone additionally multiplies by its own local slider (localStorage `mp.vol`,
@@ -258,6 +262,8 @@ Client → server (text JSON):
   Device volume (Master slider `.input` → `on_master`, Mute all /
   Unmute all buttons, and a dynamic per-device list), Status markdown, Phones
   markdown table. A `gr.Timer(1.0)` ticks `refresh` → `[status, clients, dev_state, src]`.
+  The Mac speaker row slider edits `hub.mac_trim` (`set_mac_trim`), and its caption
+  shows `trim% → effective%` when master ≠ 100 %; status shows `Mac speaker out N%`.
 - **Per-device list** uses `@gr.render(inputs=[dev_state], triggers=[dev_state.change])`.
   `dev_state` holds entries `"<ip>"` or `"<ip>*"` (muted) with `"__mac__"` first
   for the Mac speaker. `refresh()` returns the list every tick, but the list only

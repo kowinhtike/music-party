@@ -76,7 +76,7 @@ Mac ပေါ်က control panel က `http://127.0.0.1:8080/admin` (Gradio)။
 |---|---|
 | **Global delay L (ms)** slider | 0–1500ms၊ လက်လွှတ်လိုက်တာနဲ့ Mac speaker နဲ့ ဖုန်းအားလုံး `t + L` ပြောင်းသွားတယ် |
 | **Auto-tune L** button | device တွေဆီက lead (2s window အတွင်း အနည်းဆုံး lead) ကိုကြည့်ပြီး L ကို အလိုလိုချိန်တယ် — အနည်းဆုံး lead ရှိတဲ့ device ကို 250ms headroom ရအောင် L ရွှေ့တယ် |
-| **Master volume (%)** | device အားလုံးကို တစ်ပြိုင်နက် အချိုးကျ ချိန် (trim × master) — device တစ်ခုစီရဲ့ balance မပျက် |
+| **Master volume (%)** | device အားလုံးကို (Mac speaker အပါအဝင်) တစ်ပြိုင်နက် အချိုးကျ ချိန် (trim × master) — device တစ်ခုစီရဲ့ balance မပျက် |
 | **Device volume — one slider per device** | Mac speaker + ချိတ်ထားတဲ့ device တိုင်းအတွက် slider (0–100%)၊ ဆွဲတာနဲ့ ချက်ချင်းရောက်၊ တန်ဖိုးတွေ `data/volumes.json` မှာ သိမ်း |
 | **Mute all / Unmute all** | device အားလုံး တိတ်/ပြန်လွှတ် (trim မပျက်) |
 | **Solo / Mute** (row တစ်ခုစီ) | အဲဒီ device တစ်ခုကိုပဲ သီးသန့်ထွက်စေ / တိတ်စေ |

@@ -98,6 +98,31 @@ class HubVolumeTest(unittest.TestCase):
         self.assertEqual(c.volume, 0.8)
         self.assertEqual(json.loads(c.ctrl[-1])["value"], 0.4)  # trim × master pushed on connect
 
+    def test_master_scales_mac_speaker_too(self):
+        class GainEngine:
+            gain = 1.0
+
+            def set_gain(self, gain):
+                self.gain = gain
+                return gain
+
+        eng = GainEngine()
+        hub = Hub(eng)
+        self.assertEqual(hub.mac_gain, 1.0)
+        self.assertEqual(eng.gain, 1.0)
+        hub.set_mac_trim(0.8)
+        self.assertEqual(eng.gain, 0.8)
+        hub.set_master(0.5)
+        self.assertEqual(hub.mac_gain, 0.4)  # Mac trim × master
+        self.assertEqual(eng.gain, 0.4)
+        hub.set_master(1.0)
+        self.assertEqual(eng.gain, 0.8)
+        hub.set_mac_trim(9.0)  # clamped to unity
+        self.assertEqual(hub.mac_trim, 1.0)
+        self.assertEqual(eng.gain, 1.0)
+        saved = json.loads(self.vol_file.read_text())
+        self.assertEqual(saved["__mac__"], 1.0)
+
     def test_client_rows_expose_volume_state(self):
         self.hub.set_volume("10.0.0.1", 1.0)
         self.hub.set_master(0.5)
@@ -179,7 +204,8 @@ class ApiTest(unittest.TestCase):
         self.client.post("/api/volume", json={"solo": "10.0.0.9"})
         self.assertFalse(c.muted)
         self.client.post("/api/volume", json={"ip": "mac", "value": 1.5})
-        self.assertEqual(self.engine.gain, 1.0)  # clamped: never above unity
+        self.assertEqual(self.hub.mac_trim, 1.0)  # clamped: never above unity
+        self.assertEqual(self.engine.gain, 0.5)  # Mac follows master (0.5), like phones
         r = self.client.post("/api/volume", json={"ip": "10.0.0.9", "value": "loud"})
         self.assertEqual(r.status_code, 400)
         rows = self.client.get("/api/status").json()["client_rows"]

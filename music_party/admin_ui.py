@@ -35,7 +35,8 @@ def build_admin(engine: AudioEngine, hub: Hub, phone_url: str = "") -> gr.Blocks
                 f"  ·  timeline resyncs {s.get('resyncs', 0)}",
                 f"**Chunks captured** · {s['chunks']}",
                 f"**Phones connected** · {len(hub.clients)}",
-                f"**Master volume** · {hub.master * 100:.0f}%  ·  muted: {muted_names()}",
+                f"**Master volume** · {hub.master * 100:.0f}%  ·  Mac speaker out {hub.mac_gain * 100:.0f}%"
+                f"  ·  muted: {muted_names()}",
             ]
         )
 
@@ -91,7 +92,7 @@ def build_admin(engine: AudioEngine, hub: Hub, phone_url: str = "") -> gr.Blocks
 
     def device_volume(ip: str) -> float:
         if ip == MAC_KEY:
-            return float(engine.gain) * 100.0
+            return float(hub.mac_trim) * 100.0
         for c in tuple(hub.clients):
             if c.ip == ip:
                 return float(c.volume) * 100.0
@@ -99,7 +100,13 @@ def build_admin(engine: AudioEngine, hub: Hub, phone_url: str = "") -> gr.Blocks
 
     def device_caption(ip: str, muted: bool = False) -> str:
         if ip == MAC_KEY:
-            return "🖥 **Mac speaker** · this Mac" + (" · muted" if engine.muted else "")
+            bits = ["🖥 **Mac speaker** · this Mac"]
+            eff = hub.mac_gain
+            if abs(eff - hub.mac_trim) > 1e-4:
+                bits.append(f"{hub.mac_trim * 100:.0f}% → {eff * 100:.0f}%")
+            if engine.muted:
+                bits.append("muted")
+            return " · ".join(bits)
         for r in hub.client_rows():
             if r["ip"] == ip:
                 bits = [("🔇 " if muted else "📱 ") + f"**{ip}**"]
@@ -173,7 +180,7 @@ def build_admin(engine: AudioEngine, hub: Hub, phone_url: str = "") -> gr.Blocks
 
     def on_device_volume(ip: str, pct: float) -> None:
         if ip == MAC_KEY:
-            engine.set_gain(float(pct) / 100.0)
+            hub.set_mac_trim(float(pct) / 100.0)
         else:
             hub.set_volume(ip, float(pct) / 100.0)
 
@@ -260,7 +267,8 @@ def build_admin(engine: AudioEngine, hub: Hub, phone_url: str = "") -> gr.Blocks
                 value=hub.master * 100.0,
                 step=5,
                 label="Master volume (%)",
-                info="Scales every device together (max 100% — above that would distort). Balance is kept.",
+                info="Scales every device together, Mac speaker included (max 100% — above that would distort). "
+                "Each device keeps its own slider as trim; balance is kept.",
                 scale=3,
             )
             mute_all_btn = gr.Button("Mute all", variant="secondary", scale=1, min_width=110)

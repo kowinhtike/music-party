@@ -22,7 +22,7 @@ System audio ──▶ BlackHole 2ch ──▶ 48 kHz ring buffer ──▶ +L m
   `AudioWorklet` automatically on HTTPS/localhost.
 - **Live control panel** at `/admin` (Gradio):
   - global delay slider + **Auto-tune L** (picks `L` from what devices actually report)
-  - **Master volume** that scales all devices while keeping each device's balance
+  - **Master volume** that scales all devices (Mac speaker included) while keeping each device's balance
   - **one volume slider per device** (plus the Mac speaker), **Solo / Mute**, **Mute all**
   - Mac speaker on/off, volume, output device, audio source (`blackhole` / `tone`)
   - live telemetry per device: audio-context state, played/late chunks, lead, RTT, mode
@@ -102,7 +102,7 @@ the screen on. Use **Sync offset** (±100 ms) if a particular device is consiste
 |---|---|
 | **Global delay L (ms)** | 0–1500 ms; speaker and phones all move to `t + L` |
 | **Auto-tune L** | picks `L` from the minimum playout lead each device reports over 2 s windows (250 ms headroom kept for the tightest device) |
-| **Master volume (%)** | scales every device together — per-device balance is preserved |
+| **Master volume (%)** | scales every device together, Mac speaker included — per-device balance is preserved |
 | **Device volume — one slider per device** | Mac speaker + one slider per connected device (0–100 %), applied live, saved to `data/volumes.json` |
 | **Mute all / Unmute all** | silence / restore every phone without touching trims |
 | **Solo / Mute** per row | let only one device play, or mute one |
@@ -147,7 +147,7 @@ curl -X POST http://127.0.0.1:8080/api/volume -H 'Content-Type: application/json
 music_party/        Python package: engine, server, Gradio admin UI, CLI
 web/                Phone page (index.html, app.js, worklet.js)
 tests/              Unit tests (stdlib unittest, no extra dependencies)
-data/               Runtime state (volume trims + master) — git-ignored
+data/               Runtime state (volume trims + master + Mac trim) — git-ignored
 AGENTS.md           Detailed guide for AI agents / contributors (protocol, invariants, pitfalls)
 README.my.md        Burmese documentation
 start.sh            Launcher script

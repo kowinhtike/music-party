@@ -81,7 +81,10 @@ class Hub:
         self._started = False
         vols = self._load_volumes()
         self.master: float = max(0.0, min(1.0, float(vols.pop("__master__", 1.0))))
+        # Mac speaker's own trim; like every phone its effective gain is trim × master.
+        self.mac_trim: float = max(0.0, min(1.0, float(vols.pop("__mac__", 1.0))))
         self.volumes: dict[str, float] = vols
+        self._apply_mac_gain()
 
     @staticmethod
     def _load_volumes() -> dict[str, float]:
@@ -96,6 +99,7 @@ class Hub:
             VOLUME_FILE.parent.mkdir(parents=True, exist_ok=True)
             data = dict(self.volumes)
             data["__master__"] = round(self.master, 4)
+            data["__mac__"] = round(self.mac_trim, 4)
             VOLUME_FILE.write_text(json.dumps(data, indent=2, sort_keys=True))
         except Exception:
             pass
@@ -105,6 +109,24 @@ class Hub:
         if c.muted:
             return 0.0
         return round(min(self.MAX_EFFECTIVE, c.volume * self.master), 3)
+
+    @property
+    def mac_gain(self) -> float:
+        """Effective Mac speaker gain: Mac trim × master (same rule as phones)."""
+        return round(min(self.MAX_EFFECTIVE, self.mac_trim * self.master), 4)
+
+    def _apply_mac_gain(self) -> None:
+        setter = getattr(self.engine, "set_gain", None)
+        if callable(setter):
+            setter(self.mac_gain)
+
+    def set_mac_trim(self, value: float) -> float:
+        """Set the Mac speaker's own trim (0..1); its output is trim × master."""
+        value = max(0.0, min(1.0, float(value)))
+        self.mac_trim = value
+        self._apply_mac_gain()
+        self._save_volumes()
+        return value
 
     def _push_volume(self, c: Client) -> None:
         c.push_text(json.dumps({"type": "volume", "value": self._effective(c)}))
@@ -177,6 +199,7 @@ class Hub:
         """Scale every device together without touching their relative trims."""
         value = max(0.0, min(1.0, float(value)))
         self.master = value
+        self._apply_mac_gain()  # the Mac speaker follows master too
 
         def _apply() -> None:
             self._save_volumes()
@@ -268,7 +291,7 @@ def create_app(engine: AudioEngine, phone_url: str = "", admin: bool = True) -> 
         """Volume control for scripts.
 
         {"ip": "192.168.1.5", "value": 0.6}  → device trim (or "all")
-        {"ip": "mac", "value": 1.0}          → Mac speaker gain
+        {"ip": "mac", "value": 1.0}          → Mac speaker trim (× master, like phones)
         {"master": 0.8}                      → master fader (balance preserved)
         {"mute": "192.168.1.5"} / {"mute": "all", "muted": true} / {"solo": "192.168.1.5"}
         """
@@ -294,8 +317,8 @@ def create_app(engine: AudioEngine, phone_url: str = "", admin: bool = True) -> 
         if target in (None, "", "*", "all"):
             target = None
         if target in ("mac", "__mac__", "speaker"):
-            engine.set_gain(max(0.0, min(1.0, value)))
-            return JSONResponse({"ok": True, "ip": "mac", "value": value})
+            applied = hub.set_mac_trim(value)
+            return JSONResponse({"ok": True, "ip": "mac", "value": applied})
         applied = hub.set_volume(target, value)
         return JSONResponse({"ok": True, "ip": target or "all", "value": applied})
 
