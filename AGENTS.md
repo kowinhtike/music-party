@@ -167,10 +167,17 @@ Client → server (text JSON):
 - `Client.muted` (set by Mute / Solo / Mute all) forces `effective = 0`.
 - On connect, `Hub.attach` restores the saved trim and pushes the effective value.
 - The phone additionally multiplies by its own local slider (localStorage `mp.vol`,
-  0..1; a stored 0 is reset to 1 on load). Both phone and Mac apply a soft limiter,
-  so effective values > 1 are safe (tanh knee above 0.8, ceiling ±1.0):
-  `audio_engine.soft_limit()` for the Mac, `softClipCurve()` WaveShaper (oversample
-  "2x") in `app.js` for browsers.
+  0..1; a stored 0 is reset to 1 on load). Total phone gain = `local * effective`.
+- **Limiter is a safety net, not an effect.** On the phone the WaveShaper is
+  bypassed (`curve = null`) while total gain ≤ 1.0 → output is bit-transparent
+  apart from the 1 ms batch-edge fades. It only engages above 1.0 with a tanh
+  knee at 0.95 (ceiling ±1.0). On the Mac, `audio_engine.soft_limit()` runs only
+  when `engine.gain != 1.0` and only touches samples above `SOFT_KNEE = 0.95`.
+  Rule of thumb: `effective = trim * master ≤ 1.0` = original sound; driving
+  devices at 1.3–2.0 saturates the waveform and sounds like "radio fx" (harsh,
+  compressed). Boost quiet devices with their hardware volume keys, not gain.
+  The trims in `data/volumes.json` were normalised (max 1.0, master 1.0) after
+  the "radio fx" report.
 
 ## 8. Browser client (`web/app.js`) — what to know before editing
 

@@ -34,7 +34,7 @@ HEADER = struct.Struct("<IId")  # seq, frames, playout_ms (16 bytes)
 
 MIN_MAC_DELAY_MS = 20.0
 TIMELINE_RESYNC_MS = 150.0  # re-pin the capture timeline when it drifts this far from wall clock
-SOFT_KNEE = 0.8  # above this the output is soft-limited to ±1.0 instead of clipping
+SOFT_KNEE = 0.95  # only peaks above this are soft-limited (and only when speaker gain != 1.0)
 
 
 def soft_limit(x: np.ndarray, knee: float = SOFT_KNEE) -> np.ndarray:

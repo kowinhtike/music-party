@@ -7,6 +7,11 @@
 // stable affine anchor (setAnchor / ctxTimeForHost). Audio graph:
 //   [worklet or AudioBufferSourceNode] -> gain (localVol * remoteVol)
 //     -> WaveShaper soft limiter -> destination
+// The limiter is BYPASSED (curve = null) while the total gain is <= 1.0 so the
+// phone reproduces the original signal untouched. It only engages above 100%
+// (where the output would otherwise hard-clip) and only catches peaks above
+// 0.95. Driving it with gain 1.5-2.0 (trim x master) saturates the whole
+// waveform -> "radio fx" sound; keep effective gain <= 1.0 for clean audio.
 // Telemetry goes back to the server via sendStats() (see AGENTS.md §5, §8).
 // When changing anything here, bump `ver` below AND the ?v= query in index.html.
 const $ = (id) => document.getElementById(id);
@@ -16,6 +21,8 @@ const state = {
   ctx: null,
   node: null,
   gain: null,
+  shaper: null,
+  clipCurve: null,
   mode: "none", // "worklet" | "buffers"
   offset: null, // hostMs = performance.now() + offset
   rtt: null,
@@ -62,7 +69,7 @@ function sendStats() {
     state.ws.send(
       JSON.stringify({
         type: "stats",
-        ver: "v11",
+        ver: "v12",
         ctxState: state.ctx ? state.ctx.state : "none",
         sr: state.ctx ? state.ctx.sampleRate : 0,
         vis: document.hidden ? 1 : 0,
@@ -165,12 +172,12 @@ async function start() {
     }
 
     const gain = ctx.createGain();
-    gain.gain.value = state.localVol * state.remoteVol;
-    // Soft limiter: linear below 0.8, tanh knee up to 1.0. Lets a device be
-    // pushed above 100% without hard clipping (no added latency).
+    // Safety limiter, only active above 100% gain (see applyGain): linear below
+    // 0.95, tanh knee up to 1.0 so boosted peaks don't hard-clip (no added
+    // latency). At <= 100% the shaper is bypassed and the sound is untouched.
     const shaper = ctx.createWaveShaper();
-    shaper.curve = softClipCurve();
     shaper.oversample = "2x";
+    state.shaper = shaper;
     gain.connect(shaper);
     shaper.connect(ctx.destination);
 
@@ -200,6 +207,7 @@ async function start() {
 
     state.ctx = ctx;
     state.gain = gain;
+    applyGain();
     ctx.onstatechange = () => {
       updateHud();
       if (ctx.state !== "running") ensureRunning();
@@ -426,7 +434,7 @@ function onAudio(buf) {
   if ((state.chunks & 15) === 0) updateHud();
 }
 
-function softClipCurve(n = 8192, knee = 0.8) {
+function softClipCurve(n = 8192, knee = 0.95) {
   const c = new Float32Array(n);
   const span = 1 - knee;
   for (let i = 0; i < n; i++) {
@@ -437,8 +445,20 @@ function softClipCurve(n = 8192, knee = 0.8) {
   return c;
 }
 
+// Total gain = local (this phone's slider) x remote (admin trim x master).
+// <= 1.0 -> pure linear gain, limiter bypassed -> identical to the source.
+// > 1.0  -> limiter catches only the peaks that would exceed full scale.
 function applyGain() {
-  if (state.gain) state.gain.gain.value = state.localVol * state.remoteVol;
+  const g = state.localVol * state.remoteVol;
+  if (state.gain) state.gain.gain.value = g;
+  if (state.shaper) {
+    if (g > 1.0005) {
+      if (!state.clipCurve) state.clipCurve = softClipCurve();
+      state.shaper.curve = state.clipCurve;
+    } else {
+      state.shaper.curve = null;
+    }
+  }
 }
 
 function beep() {

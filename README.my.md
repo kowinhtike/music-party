@@ -80,7 +80,7 @@ Mac ပေါ်က control panel က `http://127.0.0.1:8080/admin` (Gradio)။
 | **Input device** | BlackHole မဟုတ်တဲ့ input ရွေးချယ် — mono microphone (external USB mic, built-in mic) တွေလည်း ပါတယ်၊ stereo ဖြစ်အောင် အလိုလို ပွားပေးတယ် (status မှာ `mono → stereo`) |
 | Status | delay, Mac path delay, buffer fill, xruns, chunks, connected phones, master volume — ၁ စက္ကန့်တစ်ခါ refresh |
 
-**Soft limiter:** phone/Mac နှစ်ခုလုံးမှာ output ကို 0.8 အထက် tanh knee နဲ့ ±1.0 ဆီ soft-limit လုပ်ထားလို့ 100% ကျော် (200% အထိ) တင်လည်း hard clip မဖြစ်ဘဲ အသံပဲ ပိုကျယ်လာတယ်။
+**Soft limiter (safety net):** effective gain 100% နဲ့အောက်ဆိုရင် phone က မူရင်းအသံအတိုင်း ပြောင်းလဲမှုမရှိဘဲ ဖွင့်တယ် (WaveShaper ကို ပိတ်ထားတယ်)။ 100% ကျော် (200% အထိ) တင်မှသာ 0.95 အထက် peak တွေကို tanh knee နဲ့ ±1.0 ဆီ ကန့်သတ်တယ်။ 130–200% လောက် တင်ထားရင် အသံက ကျယ်တာထက် ပိုပြီး စုတ်ပြဲ/ဖိထားသလို "radio fx" လို ဖြစ်တတ်တယ် — မူရင်းအသံလိုလိုချင်ရင် device တစ်ခုချင်းစီရဲ့ trim × master ကို 100% အောက်ထားပြီး စက်ရဲ့ hardware volume ခလုတ်နဲ့ ချိန်ပါ။
 
 **Script ကနေ ချိန်ချင်ရင်:** `POST /api/volume` — `{"ip":"192.168.1.50","value":0.6}`, `{"ip":"mac","value":1.0}`, `{"master":0.8}`, `{"mute":"all","muted":true}`, `{"solo":"192.168.1.50"}`
 

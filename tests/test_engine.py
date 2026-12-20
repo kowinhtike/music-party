@@ -39,7 +39,7 @@ class SoftLimitTest(unittest.TestCase):
         x = np.full((480, 2), 1.5, dtype=np.float32)
         y = soft_limit(x)
         self.assertEqual(y.shape, x.shape)
-        self.assertTrue(np.all(y < 1.0))
+        self.assertTrue(np.all(y <= 1.0))
         self.assertTrue(np.all(y > SOFT_KNEE))
 
 

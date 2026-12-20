@@ -26,8 +26,9 @@ System audio ──▶ BlackHole 2ch ──▶ 48 kHz ring buffer ──▶ +L m
   - **one volume slider per device** (plus the Mac speaker), **Solo / Mute**, **Mute all**
   - Mac speaker on/off, volume, output device, audio source (`blackhole` / `mic` / `tone`)
   - live telemetry per device: audio-context state, played/late chunks, lead, RTT, mode
-- **Soft limiter** on phones and on the Mac, so boosting a quiet device above 100 % (up to 200 %)
-  gets louder without harsh clipping.
+- **Transparent by default, soft limiter as a safety net** — at effective gain ≤ 100 % the phone
+  plays the source untouched; only when a device is pushed above 100 % (up to 200 %) does a
+  tanh-knee limiter catch the peaks that would otherwise hard-clip.
 - **Any input works** — BlackHole, a stereo interface, or a mono microphone (external USB mic, built-in mic): mono inputs are duplicated to stereo automatically.
 - **Simple HTTP API** for scripting (`GET /api/status`, `POST /api/volume`).
 - Single Python process, vanilla JS frontend, no build step.
