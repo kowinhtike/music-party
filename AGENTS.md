@@ -261,7 +261,14 @@ Client → server (text JSON):
   Speaker playback (checkbox → `on_play`), Routing (output device, source radio),
   Device volume (Master slider `.input` → `on_master`, Mute all /
   Unmute all buttons, and a dynamic per-device list), Status markdown, Phones
-  markdown table. A `gr.Timer(1.0)` ticks `refresh` → `[status, clients, dev_state, src]`.
+  markdown table. A `gr.Timer(1.0)` ticks `refresh` → `[status, clients, dev_state, src,
+  master, delay, play, out_dev]`; `demo.load(on_load)` forces the same outputs on page
+  open. `refresh` pushes a control update only when the server value drifted from the
+  last one it pushed (`ui` dict, updated by `on_master`/`on_delay`/`on_auto_tune`/
+  `on_play`/`on_output`), so another tab / the API can change Master without leaving a
+  stale slider, and a tick never yanks a slider the user is dragging. Gradio widget
+  values in the page config are build-time constants — never rely on them after a
+  reload; push the real value from `on_load`.
   The Mac speaker row slider edits `hub.mac_trim` (`set_mac_trim`), and its caption
   shows `trim% → effective%` when master ≠ 100 %; status shows `Mac speaker out N%`.
 - **Per-device list** uses `@gr.render(inputs=[dev_state], triggers=[dev_state.change])`.

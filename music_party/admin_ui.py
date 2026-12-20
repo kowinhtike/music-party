@@ -124,11 +124,46 @@ def build_admin(engine: AudioEngine, hub: Hub, phone_url: str = "") -> gr.Blocks
                 return " · ".join(bits)
         return f"📱 **{ip}**"
 
-    # Every refresh pushes the engine's real source into the radio, so a page can
-    # never display a stale source (or stay stale after another tab/API switched
-    # it). The handler below ignores no-op events, so a programmatic update that
-    # happens to fire change() never restarts the stream.
-    def refresh():
+    # Last values known to be shown by the controls. The 1 s refresh only pushes
+    # an update when the server state drifted from them (another tab, the API),
+    # so a page never displays a stale source / Master / delay, while a slider the
+    # user is dragging is not yanked back by a tick.
+    ui = {
+        "master": float(hub.master),
+        "delay": float(engine.delay_ms),
+        "play": not engine.muted,
+        "out": engine.output_name,
+    }
+
+    def _control_updates(force: bool = False):
+        if force or abs(float(hub.master) - ui["master"]) > 1e-6:
+            ui["master"] = float(hub.master)
+            master_upd = gr.update(value=hub.master * 100.0)
+        else:
+            master_upd = gr.update()
+        if force or abs(float(engine.delay_ms) - ui["delay"]) > 1e-6:
+            ui["delay"] = float(engine.delay_ms)
+            delay_upd = gr.update(value=engine.delay_ms)
+        else:
+            delay_upd = gr.update()
+        playing = not engine.muted
+        if force or playing != ui["play"]:
+            ui["play"] = playing
+            play_upd = gr.update(value=playing)
+        else:
+            play_upd = gr.update()
+        if force or engine.output_name != ui["out"]:
+            ui["out"] = engine.output_name
+            out_upd = gr.update(value=engine.output_name)
+        else:
+            out_upd = gr.update()
+        return master_upd, delay_upd, play_upd, out_upd
+
+    # Every refresh pushes the engine's real source into the radio and syncs the
+    # controls when needed, so a page can never display a stale state. The
+    # handlers below ignore no-op events, so a programmatic update that happens
+    # to fire change() never restarts the stream.
+    def refresh(force: bool = False):
         ips = current_ips()
         if ips != last_ips:
             last_ips[:] = ips
@@ -137,7 +172,13 @@ def build_admin(engine: AudioEngine, hub: Hub, phone_url: str = "") -> gr.Blocks
             clients_md(),
             list(last_ips),
             gr.update(value=engine.source),
+            *_control_updates(force),
         )
+
+    def on_load():
+        # A freshly opened page starts from the build-time widget values; push the
+        # real ones unconditionally.
+        return refresh(force=True)
 
     # ------------------------------------------------------------------ handlers
     AUTO_MARGIN_MS = 250.0  # headroom kept below the earliest playout on every device
@@ -146,6 +187,7 @@ def build_admin(engine: AudioEngine, hub: Hub, phone_url: str = "") -> gr.Blocks
 
     def on_delay(v: float) -> str:
         engine.set_delay_ms(max(MIN_DELAY_MS, float(v)))
+        ui["delay"] = float(engine.delay_ms)
         return status_md()
 
     def on_auto_tune():
@@ -171,6 +213,7 @@ def build_admin(engine: AudioEngine, hub: Hub, phone_url: str = "") -> gr.Blocks
         worst_ip, worst = per[0]
         target = max(150.0, min(1500.0, round((cur + (AUTO_MARGIN_MS - worst)) / 5.0) * 5.0))
         engine.set_delay_ms(target)
+        ui["delay"] = float(engine.delay_ms)
         detail = ", ".join(f"{ip} {v:.0f}" for ip, v in per)
         note = (
             f"**Auto-tune:** L {cur:.0f} → **{target:.0f} ms** · tightest `{worst_ip}` lead {worst:.0f} ms "
@@ -186,6 +229,7 @@ def build_admin(engine: AudioEngine, hub: Hub, phone_url: str = "") -> gr.Blocks
 
     def on_master(v: float) -> str:
         hub.set_master(float(v) / 100.0)
+        ui["master"] = float(hub.master)
         return status_md()
 
     def on_mute_all(muted: bool) -> None:
@@ -199,6 +243,7 @@ def build_admin(engine: AudioEngine, hub: Hub, phone_url: str = "") -> gr.Blocks
 
     def on_play(on: bool) -> str:
         engine.set_mute(not bool(on))
+        ui["play"] = not engine.muted
         return status_md()
 
     def on_output(name: str) -> str:
@@ -206,6 +251,7 @@ def build_admin(engine: AudioEngine, hub: Hub, phone_url: str = "") -> gr.Blocks
             engine.set_output(name)
         except Exception as exc:
             return f"**Output error:** {exc}\n\n" + status_md()
+        ui["out"] = engine.output_name
         return status_md()
 
     def on_source(src: str) -> str:
@@ -314,8 +360,9 @@ def build_admin(engine: AudioEngine, hub: Hub, phone_url: str = "") -> gr.Blocks
         clients = gr.Markdown(value=clients_md())
 
         timer = gr.Timer(1.0)
-        timer.tick(refresh, outputs=[status, clients, dev_state, src])
-        demo.load(refresh, outputs=[status, clients, dev_state, src])
+        refresh_outputs = [status, clients, dev_state, src, master, delay, play, out_dev]
+        timer.tick(refresh, outputs=refresh_outputs)
+        demo.load(on_load, outputs=refresh_outputs)
 
         delay.release(on_delay, inputs=delay, outputs=status)
         auto_btn.click(on_auto_tune, outputs=[status, delay, auto_note])
