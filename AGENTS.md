@@ -72,10 +72,13 @@ whose name contains "speaker" and skips virtual ones).
 music_party/
   __main__.py     argparse CLI, prints URLs, uvicorn.run(create_app(...))
   devices.py      CoreAudio discovery: print_devices, input_names, output_names,
-                  find_input(substr) (raises LookupError if BlackHole missing),
-                  find_output(substr|None) (prefers "speaker", skips virtual)
+                  find_input(substr) (accepts mono devices, >=1 channel; raises
+                  LookupError if BlackHole missing), find_output(substr|None)
+                  (prefers "speaker", skips virtual)
   audio_engine.py AudioEngine: capture thread/stream -> 20 s ring buffer ->
                   delayed Mac output + broadcast queue; soft_limit(); EngineStats;
+                  mono input devices are opened with 1 channel and duplicated to
+                  stereo in _capture_cb (snapshot reports input_channels);
                   runtime controls set_delay_ms / set_gain / set_mute / set_output /
                   set_source / snapshot()
   server.py       FastAPI: Client (per-connection outboxes), Hub (fan-out, volume /
@@ -93,6 +96,7 @@ data/
 tests/
   test_engine.py  HEADER struct + soft_limit() unit tests
   test_hub.py     Hub volume model (trim × master, mute, solo, persistence) + HTTP API tests
+  test_devices.py device discovery with mocked sounddevice (mono mics included)
 start.sh          launcher (blackhole, delay 700, port 8080, passes extra args)
 README.md         English user docs (open-source landing page)
 README.my.md      Burmese user docs (setup, control panel, options, cautions)

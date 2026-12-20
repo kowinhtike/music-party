@@ -129,6 +129,7 @@ class AudioEngine:
 
         self._out_stream: sd.OutputStream | None = None
         self._in_stream: sd.InputStream | None = None
+        self._in_ch = self.channels  # channels actually opened on the input (1 for mono mics)
         self._tone_thread: threading.Thread | None = None
         self._tone_stop: threading.Event | None = None
         self._tone_t = 0.0
@@ -188,6 +189,9 @@ class AudioEngine:
     def _capture_cb(self, indata, frames, time_info, status) -> None:  # noqa: ARG002
         if status:
             self.stats.xruns_in += 1
+        if self._in_ch == 1 and indata.ndim == 2:
+            # mono microphone (external USB mic, built-in mic, ...): duplicate to stereo
+            indata = np.repeat(indata, self.channels, axis=1)
         self._push(indata.copy())
 
     def _tone_loop(self, stop: threading.Event) -> None:
@@ -283,10 +287,17 @@ class AudioEngine:
             self._tone_thread.start()
             self._relock()
             return
+        # A mono microphone is opened as 1 channel and duplicated to stereo in
+        # _capture_cb; stereo devices (BlackHole, Iriun) are opened as-is.
+        try:
+            idx = self.input_index if self.input_index is not None else sd.default.device[0]
+            self._in_ch = 1 if int(sd.query_devices(idx)["max_input_channels"]) < 2 else self.channels
+        except Exception:
+            self._in_ch = self.channels
         self._in_stream = sd.InputStream(
             device=self.input_index,
             samplerate=self.sr,
-            channels=self.channels,
+            channels=self._in_ch,
             dtype="float32",
             blocksize=self.block,
             callback=self._capture_cb,
@@ -373,6 +384,7 @@ class AudioEngine:
         return {
             "source": self.source,
             "input": self.input_name,
+            "input_channels": self._in_ch,
             "output": self.output_name,
             "samplerate": self.sr,
             "delay_ms": self.delay_ms,

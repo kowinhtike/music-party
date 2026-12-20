@@ -77,7 +77,7 @@ Mac ပေါ်က control panel က `http://127.0.0.1:8080/admin` (Gradio)။
 | **Play captured audio on the Mac speaker** | BlackHole ကနေ ဖမ်းထားတဲ့ အသံကို speaker ထဲ ထုတ်/တိတ် (mute) |
 | **Output device** | speaker device ပြောင်း (stream ပြန်ဖွင့်တယ်) |
 | **Audio source** | `blackhole` / `mic` / `tone` ပြောင်း |
-| **Input device** | BlackHole မဟုတ်တဲ့ input ရွေးချယ် |
+| **Input device** | BlackHole မဟုတ်တဲ့ input ရွေးချယ် — mono microphone (external USB mic, built-in mic) တွေလည်း ပါတယ်၊ stereo ဖြစ်အောင် အလိုလို ပွားပေးတယ် (status မှာ `mono → stereo`) |
 | Status | delay, Mac path delay, buffer fill, xruns, chunks, connected phones, master volume — ၁ စက္ကန့်တစ်ခါ refresh |
 
 **Soft limiter:** phone/Mac နှစ်ခုလုံးမှာ output ကို 0.8 အထက် tanh knee နဲ့ ±1.0 ဆီ soft-limit လုပ်ထားလို့ 100% ကျော် (200% အထိ) တင်လည်း hard clip မဖြစ်ဘဲ အသံပဲ ပိုကျယ်လာတယ်။

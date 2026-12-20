@@ -31,7 +31,9 @@ def print_devices() -> None:
 
 
 def input_names() -> list[str]:
-    return [d["name"] for d in sd.query_devices() if d["max_input_channels"] >= 2]
+    # Mono devices (e.g. the built-in mic or an external USB microphone) are
+    # valid inputs: AudioEngine opens them with 1 channel and duplicates to stereo.
+    return [d["name"] for d in sd.query_devices() if d["max_input_channels"] >= 1]
 
 
 def output_names() -> list[str]:
@@ -40,7 +42,7 @@ def output_names() -> list[str]:
 
 def find_input(name_substr: str) -> int:
     for i, d in enumerate(sd.query_devices()):
-        if d["max_input_channels"] >= 2 and name_substr.lower() in d["name"].lower():
+        if d["max_input_channels"] >= 1 and name_substr.lower() in d["name"].lower():
             return i
     raise LookupError(
         f"no input device matching {name_substr!r}. "

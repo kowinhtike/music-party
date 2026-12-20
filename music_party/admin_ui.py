@@ -20,11 +20,12 @@ def build_admin(engine: AudioEngine, hub: Hub, phone_url: str = "") -> gr.Blocks
     def status_md() -> str:
         s = engine.snapshot()
         play_state = "muted" if s["muted"] else f"on · volume {int(round(s['gain'] * 100))}%"
+        in_note = " (mono → stereo)" if s.get("input_channels") == 1 else ""
         return "\n".join(
             [
                 "### Status",
                 "",
-                f"**Source** · `{s['source']}` → {s['input']}",
+                f"**Source** · `{s['source']}` → {s['input']}{in_note}",
                 f"**Output** · {s['output']}",
                 f"**Global delay L** · {s['delay_ms']:.0f} ms",
                 f"**Mac path delay** · {s['target_fill_ms']:.1f} ms (output latency {s['mac_latency_ms']:.1f} ms)",

@@ -28,6 +28,7 @@ System audio ──▶ BlackHole 2ch ──▶ 48 kHz ring buffer ──▶ +L m
   - live telemetry per device: audio-context state, played/late chunks, lead, RTT, mode
 - **Soft limiter** on phones and on the Mac, so boosting a quiet device above 100 % (up to 200 %)
   gets louder without harsh clipping.
+- **Any input works** — BlackHole, a stereo interface, or a mono microphone (external USB mic, built-in mic): mono inputs are duplicated to stereo automatically.
 - **Simple HTTP API** for scripting (`GET /api/status`, `POST /api/volume`).
 - Single Python process, vanilla JS frontend, no build step.
 
@@ -167,6 +168,7 @@ drive the phone page with headless Chrome). Contributions are welcome: see
 | No sound on the Mac | System output must be BlackHole 2ch and unmuted; pick speakers with `--output` |
 | Phone can't open the page | Same Wi-Fi? Allow incoming connections for Python in the macOS firewall |
 | Phone joins but stays silent | Check the page hint, the device's media volume, and the `ctx` column in `/admin`; reload to get the latest JS |
+| External microphone missing from **Input device** | It must be connected before the page loads — reload `/admin`; mono microphones are listed and shown as `(mono → stereo)` in the status |
 | Occasional stutter / clicks | Keep the tab in the foreground with the screen on; raise `L` or press **Auto-tune L** |
 | `brew install switchaudio-osx` fails in a sandbox | Switch the output manually in System Settings |
 
