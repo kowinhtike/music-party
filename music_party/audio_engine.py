@@ -26,9 +26,9 @@ import time
 from dataclasses import dataclass
 
 import numpy as np
-import sounddevice as sd
 
 from . import devices
+from ._sd import sd
 
 HEADER = struct.Struct("<IId")  # seq, frames, playout_ms (16 bytes)
 

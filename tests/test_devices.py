@@ -17,7 +17,9 @@ FAKE_DEVICES = [
 
 class DevicesTest(unittest.TestCase):
     def setUp(self):
-        patcher = mock.patch.object(devices.sd, "query_devices", return_value=FAKE_DEVICES)
+        fake = mock.Mock()
+        fake.query_devices.return_value = FAKE_DEVICES
+        patcher = mock.patch.object(devices, "sd", fake)
         patcher.start()
         self.addCleanup(patcher.stop)
 

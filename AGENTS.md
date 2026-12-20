@@ -113,6 +113,9 @@ whose name contains "speaker" and skips virtual ones).
 ```
 music_party/
   __main__.py     argparse CLI, prints URLs, uvicorn.run(create_app(...))
+  _sd.py          lazy `sounddevice` proxy (importing sounddevice initialises
+                  PortAudio, which raises on headless runners with no PulseAudio
+                  server — never import sounddevice directly in package modules)
   devices.py      CoreAudio discovery: print_devices, input_names, output_names,
                   find_input(substr) (accepts mono devices, >=1 channel; raises
                   LookupError if BlackHole missing), find_output(substr|None)
@@ -146,7 +149,7 @@ CONTRIBUTING.md   dev setup, PR checklist, conventions
 SECURITY.md       LAN-only / no-auth scope, private vulnerability reporting
 LICENSE           MIT
 pyproject.toml    package metadata + ruff config
-.github/workflows/ci.yml   CI: unittest + node --check on Ubuntu (needs libportaudio2)
+.github/workflows/ci.yml   CI: unittest + node --check on Ubuntu (Python 3.11 + 3.13)
 ```
 
 ## 5. Wire protocol (`/ws`)

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import sounddevice as sd
+from ._sd import sd
 
 _VIRTUAL_HINTS = ("blackhole", "iriun", "loopback", "soundflower")
 
