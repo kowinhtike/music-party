@@ -29,8 +29,8 @@ def main(argv: list[str] | None = None) -> None:
         description="Local Wi-Fi party audio: capture system sound, delay it, fan it out to browsers.",
     )
     p.add_argument("--list", action="store_true", help="list audio devices and exit")
-    p.add_argument("--source", choices=["blackhole", "mic", "tone"], default="blackhole")
-    p.add_argument("--input", default=None, help="input device name (overrides --source)")
+    p.add_argument("--source", choices=["blackhole", "tone"], default="blackhole")
+    p.add_argument("--input", default=None, help="input device name (overrides BlackHole)")
     p.add_argument("--output", default=None, help="output device name (default: built-in speakers)")
     p.add_argument("--delay-ms", type=float, default=400.0, help="global delay L in milliseconds")
     p.add_argument("--mac-latency-ms", type=float, default=None, help="override Mac output-path latency")

@@ -31,8 +31,8 @@ def print_devices() -> None:
 
 
 def input_names() -> list[str]:
-    # Mono devices (e.g. the built-in mic or an external USB microphone) are
-    # valid inputs: AudioEngine opens them with 1 channel and duplicates to stereo.
+    # Mono devices are valid inputs: AudioEngine opens them with 1 channel and
+    # duplicates to stereo.
     return [d["name"] for d in sd.query_devices() if d["max_input_channels"] >= 1]
 
 

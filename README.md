@@ -24,15 +24,12 @@ System audio ──▶ BlackHole 2ch ──▶ 48 kHz ring buffer ──▶ +L m
   - global delay slider + **Auto-tune L** (picks `L` from what devices actually report)
   - **Master volume** that scales all devices while keeping each device's balance
   - **one volume slider per device** (plus the Mac speaker), **Solo / Mute**, **Mute all**
-  - Mac speaker on/off, volume, output device, audio source (`blackhole` / `mic` / `mix` / `tone`)
-  - Microphone FX: mic volume, Bass, Treble, Echo level / delay / repeat + presets
+  - Mac speaker on/off, volume, output device, audio source (`blackhole` / `tone`)
   - live telemetry per device: audio-context state, played/late chunks, lead, RTT, mode
 - **Bit-transparent audio path** — the source is carried as raw float32 with no gain, no limiter
   and no resampling on the phone, and whole-sample, unfiltered reads on the Mac speaker, so what
   you hear is the original track, not a processed copy. All gains are capped at 100 %.
-- **Any input works** — BlackHole, a stereo interface, or a mono microphone (external USB mic, built-in mic): mono inputs are duplicated to stereo automatically.
-- **Karaoke Mix** — capture **BlackHole (system audio) and a microphone at the same time** and sum them, so you can sing over the music on every phone. The vocal has its **own delay M** (`Mic delay M` slider, 20–1000 ms, default 60), independent of the music delay L: the Mac speaker monitors your voice in near real time (M, never less than Mac output latency + 30 ms → 64.4 ms at default), while phones receive the vocal ≥ 250 ms ahead so it stays in sync with the music they play. A healthy mix shows `mix underruns 0` and `underruns 0`.
-- **Sound-card style Mic FX** — mic volume, Bass (±12 dB), Treble (±12 dB), Echo level / delay / repeat, with one-click presets (Flat, Karaoke echo, Deep echo, Bass boost).
+- **Any input works** — BlackHole, a stereo interface, or a mono input device: mono inputs are duplicated to stereo automatically.
 - **Simple HTTP API** for scripting (`GET /api/status`, `POST /api/volume`).
 - Single Python process, vanilla JS frontend, no build step.
 
@@ -87,8 +84,8 @@ the screen on. Use **Sync offset** (±100 ms) if a particular device is consiste
 
 | Option | Default | Description |
 |---|---|---|
-| `--source` | `blackhole` | `blackhole` / `mic` / `tone` |
-| `--input` | — | input device name (overrides `--source`) |
+| `--source` | `blackhole` | `blackhole` / `tone` |
+| `--input` | — | capture input device name (default: BlackHole) |
 | `--output` | built-in speakers | speaker device name |
 | `--delay-ms` | `400` | global delay `L` in ms |
 | `--mac-latency-ms` | auto | override the Mac output-path latency |
@@ -110,7 +107,7 @@ the screen on. Use **Sync offset** (±100 ms) if a particular device is consiste
 | **Mute all / Unmute all** | silence / restore every phone without touching trims |
 | **Solo / Mute** per row | let only one device play, or mute one |
 | **Play captured audio on the Mac speaker** | mute/unmute the Mac output |
-| **Output device / Audio source / Input device** | re-route without restarting |
+| **Output device / Audio source** | re-route without restarting |
 
 ### HTTP API
 
@@ -176,7 +173,6 @@ drive the phone page with headless Chrome). Contributions are welcome: see
 | No sound on the Mac | System output must be BlackHole 2ch and unmuted; pick speakers with `--output` |
 | Phone can't open the page | Same Wi-Fi? Allow incoming connections for Python in the macOS firewall |
 | Phone joins but stays silent | Check the page hint, the device's media volume, and the `ctx` column in `/admin`; reload to get the latest JS |
-| External microphone missing from **Input device** | It must be connected before the page loads — reload `/admin`; mono microphones are listed and shown as `(mono → stereo)` in the status |
 | Occasional stutter / clicks | Keep the tab in the foreground with the screen on; raise `L` or press **Auto-tune L** |
 | `brew install switchaudio-osx` fails in a sandbox | Switch the output manually in System Settings |
 
