@@ -285,7 +285,23 @@ Client → server (text JSON):
   6 sliders + presets Flat / Karaoke echo / Deep echo / Bass boost
   (`on_fx_preset`); Gradio auto-names the slider endpoints `/lambda`…`/lambda_5`
   and presets `/lambda_6`..`/lambda_9` (order: flat, karaoke, deep, bass).
-- Status shows `Mix (karaoke) · BlackHole 2ch + 🎤 <mic>` and the mic FX line.
+- **Mic low cut / Voice clarity**: `mic_fx["low_cut_hz"]` 0..200 Hz (default 0 =
+  off) is a one-pole high-pass (`y[n] = a*(y[n-1] + x[n] - x[n-1])`,
+  `a = exp(-2π fc/sr)`, state `_fx_hp_x/_fx_hp_y`) applied right after gain,
+  before the shelves — removes rumble/handling noise while leaving the voice
+  band untouched. Presets: Flat, **Voice clarity** (gain 1.1, low cut 90 Hz,
+  bass −1 dB, treble +4 dB, no echo), Karaoke echo, Deep echo, Bass boost.
+- **Music EQ (optional, Flat = bit-exact bypass)**: `engine.music_eq`
+  (`bass_db`, `treble_db`, ±12 dB) + `set_music_eq(**kw)` applies RBJ biquad
+  shelves (low shelf 120 Hz, high shelf 4 kHz, Q 0.707, transposed DF2 state
+  `_eq_state`, coefficients cached in `_eq_coef`) to the captured music in
+  `_push` (`_eq_music`) — so Mac speaker AND phones get the same tone. When both
+  gains are 0 `_eq_music` returns the block untouched (bit-exact, the default).
+  Peaks > 1.0 after a boost are soft-limited. Admin section "Music EQ" has two
+  sliders + presets Flat / Bass +5 / Treble +3 / Warm / Party; status shows
+  `Music EQ · Flat (bit-exact…)` or the gains. `snapshot()["music_eq"]`.
+- Status shows `Mix (karaoke) · BlackHole 2ch + 🎤 <mic> · mic underruns … ·
+  phone lead … ms`, the mic FX line and the Music EQ line.
 
 ## 8. Browser client (`web/app.js`) — what to know before editing
 

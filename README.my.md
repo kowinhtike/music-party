@@ -86,7 +86,8 @@ Mac ပေါ်က control panel က `http://127.0.0.1:8080/admin` (Gradio)။
 | **Output device** | speaker device ပြောင်း (stream ပြန်ဖွင့်တယ်) |
 | **Audio source** | `blackhole` (system audio) / `mic` (mic တစ်ခုတည်း) / **`mix` (BlackHole + mic တစ်ပြိုင်နက် — karaoke 🎤)** / `tone` ပြောင်း |
 | **Mic delay M** | mic အတွက် သီးသန့် delay (20–1000 ms, default 60) — သီချင်း delay `L` နဲ့ မသက်ဆိုင်ဘဲ ကိုယ်ပိုင်ရွှေ့။ Mac speaker က mic ကို realtime (M ms၊ အနည်းဆုံး Mac output latency + 30 ms = default 64.4 ms) ထုတ်ပြီး ဖုန်းတွေက vocal ကို ≥ 250 ms ကြိုပို့လို့ သီချင်းနဲ့ ကိုက်နေတယ် |
-| **Microphone FX** | mic အတွက် sound-card style — Mic volume (0–200%), Bass (±12 dB), Treble (±12 dB), Echo level / Echo delay (60–400 ms) / Echo repeat (0–80%) slider ၆ ခု + preset ခလုတ်များ (Flat, Karaoke echo, Deep echo, Bass boost) |
+| **Microphone FX** | mic အတွက် sound-card style — Mic volume (0–200%), **Low cut / rumble filter (0–200 Hz)**, Bass (±12 dB), Treble (±12 dB), Echo level / Echo delay (60–400 ms) / Echo repeat (0–80%) slider ၇ ခု + preset ခလုတ်များ (Flat, **Voice clarity**, Karaoke echo, Deep echo, Bass boost) |
+| **Music EQ** | BlackHole ကနေ ဖမ်းထားတဲ့ သီချင်းအတွက် Bass / Treble shelf (±12 dB) — Mac speaker ရော ဖုန်းအားလုံးပါ အတူတူရတယ်၊ preset များ (Flat, Bass +5, Treble +3, Warm, Party)။ **Flat ဆိုရင် လုံးဝ bypass — မူရင်းအသံ အတိအကျ** |
 | **Input device** | BlackHole မဟုတ်တဲ့ input ရွေးချယ် — mono microphone (external USB mic, built-in mic) တွေလည်း ပါတယ်၊ stereo ဖြစ်အောင် အလိုလို ပွားပေးတယ် (status မှာ `mono → stereo`) |
 | Status | delay, Mac path delay, buffer fill, xruns, chunks, connected phones, master volume — ၁ စက္ကန့်တစ်ခါ refresh |
 

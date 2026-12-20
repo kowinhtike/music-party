@@ -39,6 +39,7 @@ def build_admin(engine: AudioEngine, hub: Hub, phone_url: str = "") -> gr.Blocks
         fx = s.get("mic_fx", {})
         fx_active = (
             abs(fx.get("gain", 1.0) - 1.0) > 1e-6
+            or fx.get("low_cut_hz", 0.0) > 0.0
             or fx.get("bass_db", 0.0) != 0.0
             or fx.get("treble_db", 0.0) != 0.0
             or fx.get("echo_level", 0.0) > 0.0
@@ -46,10 +47,21 @@ def build_admin(engine: AudioEngine, hub: Hub, phone_url: str = "") -> gr.Blocks
         fx_line = ""
         if fx_active:
             fx_line = (
-                f"**Mic FX** · gain {fx['gain'] * 100:.0f}% · bass {fx['bass_db']:+.0f} dB · "
-                f"treble {fx['treble_db']:+.0f} dB · echo {fx['echo_level'] * 100:.0f}% "
-                f"@{fx['echo_delay_ms']:.0f} ms (repeat {fx['echo_feedback'] * 100:.0f}%)"
+                f"**Mic FX** · gain {fx['gain'] * 100:.0f}%"
+                + (f" · low cut {fx.get('low_cut_hz', 0.0):.0f} Hz" if fx.get("low_cut_hz", 0.0) > 0 else "")
+                + f" · bass {fx['bass_db']:+.0f} dB · treble {fx['treble_db']:+.0f} dB · "
+                f"echo {fx['echo_level'] * 100:.0f}% @{fx['echo_delay_ms']:.0f} ms "
+                f"(repeat {fx['echo_feedback'] * 100:.0f}%)"
             )
+        meq = s.get("music_eq", {})
+        meq_on = abs(meq.get("bass_db", 0.0)) > 1e-6 or abs(meq.get("treble_db", 0.0)) > 1e-6
+        if meq_on:
+            meq_line = (
+                f"**Music EQ** · bass {meq.get('bass_db', 0.0):+.0f} dB · "
+                f"treble {meq.get('treble_db', 0.0):+.0f} dB"
+            )
+        else:
+            meq_line = "**Music EQ** · Flat (bit-exact, no processing)"
         return "\n".join(
             [
                 "### Status",
@@ -58,6 +70,7 @@ def build_admin(engine: AudioEngine, hub: Hub, phone_url: str = "") -> gr.Blocks
                 *([mix_line] if mix_line else []),
                 *([mic_delay_line] if mic_delay_line else []),
                 *([fx_line] if fx_line else []),
+                meq_line,
                 f"**Output** · {s['output']}",
                 f"**Global delay L** · {s['delay_ms']:.0f} ms",
                 f"**Mac path delay** · {s['target_fill_ms']:.1f} ms (output latency {s['mac_latency_ms']:.1f} ms)",
@@ -273,11 +286,29 @@ def build_admin(engine: AudioEngine, hub: Hub, phone_url: str = "") -> gr.Blocks
         engine.set_mic_fx(**kw)
         return status_md()
 
+    def on_music_eq(**kw):
+        engine.set_music_eq(**kw)
+        return status_md()
+
+    MUSIC_EQ_PRESETS = {
+        "flat": dict(bass_db=0.0, treble_db=0.0),
+        "bass": dict(bass_db=5.0, treble_db=0.0),
+        "treble": dict(bass_db=0.0, treble_db=3.0),
+        "warm": dict(bass_db=3.0, treble_db=-1.0),
+        "party": dict(bass_db=5.0, treble_db=3.0),
+    }
+
+    def on_music_eq_preset(name: str):
+        engine.set_music_eq(**MUSIC_EQ_PRESETS[name])
+        m = engine.music_eq
+        return status_md(), gr.update(value=m["bass_db"]), gr.update(value=m["treble_db"])
+
     FX_PRESETS = {
-        "flat": dict(gain=1.0, bass_db=0.0, treble_db=0.0, echo_level=0.0, echo_delay_ms=180.0, echo_feedback=0.35),
-        "karaoke": dict(gain=1.1, bass_db=2.0, treble_db=1.0, echo_level=0.35, echo_delay_ms=160.0, echo_feedback=0.4),
-        "deep": dict(gain=1.0, bass_db=0.0, treble_db=0.0, echo_level=0.55, echo_delay_ms=260.0, echo_feedback=0.55),
-        "bass": dict(gain=1.0, bass_db=6.0, treble_db=1.0, echo_level=0.25, echo_delay_ms=180.0, echo_feedback=0.35),
+        "flat": dict(gain=1.0, low_cut_hz=0.0, bass_db=0.0, treble_db=0.0, echo_level=0.0, echo_delay_ms=180.0, echo_feedback=0.35),
+        "karaoke": dict(gain=1.1, low_cut_hz=80.0, bass_db=2.0, treble_db=1.0, echo_level=0.35, echo_delay_ms=160.0, echo_feedback=0.4),
+        "deep": dict(gain=1.0, low_cut_hz=80.0, bass_db=0.0, treble_db=0.0, echo_level=0.55, echo_delay_ms=260.0, echo_feedback=0.55),
+        "bass": dict(gain=1.0, low_cut_hz=0.0, bass_db=6.0, treble_db=1.0, echo_level=0.25, echo_delay_ms=180.0, echo_feedback=0.35),
+        "clarity": dict(gain=1.1, low_cut_hz=90.0, bass_db=-1.0, treble_db=4.0, echo_level=0.0, echo_delay_ms=180.0, echo_feedback=0.35),
     }
 
     def on_fx_preset(name: str):
@@ -291,6 +322,7 @@ def build_admin(engine: AudioEngine, hub: Hub, phone_url: str = "") -> gr.Blocks
             gr.update(value=f["echo_level"] * 100.0),
             gr.update(value=f["echo_delay_ms"]),
             gr.update(value=f["echo_feedback"] * 100.0),
+            gr.update(value=f.get("low_cut_hz", 0.0)),
         )
 
     # ----------------------------------------------------------------------- ui
@@ -415,6 +447,11 @@ def build_admin(engine: AudioEngine, hub: Hub, phone_url: str = "") -> gr.Blocks
         gr.Markdown("### Microphone FX — sound-card style (active in **Mic** and **Mix** mode)")
         with gr.Row():
             fx_gain = gr.Slider(0, 200, fx0["gain"] * 100.0, step=5, label="Mic volume (%)")
+            fx_lowcut = gr.Slider(
+                0, 200, fx0.get("low_cut_hz", 0.0), step=5,
+                label="Low cut / rumble filter (Hz)",
+                info="Removes rumble and handling noise below this frequency (0 = off). 80–100 Hz keeps the voice clean.",
+            )
             fx_bass = gr.Slider(-12, 12, fx0["bass_db"], step=1, label="Bass (dB)")
             fx_treble = gr.Slider(-12, 12, fx0["treble_db"], step=1, label="Treble (dB)")
         with gr.Row():
@@ -423,20 +460,51 @@ def build_admin(engine: AudioEngine, hub: Hub, phone_url: str = "") -> gr.Blocks
             fx_fb = gr.Slider(0, 80, fx0["echo_feedback"] * 100.0, step=5, label="Echo repeat (%)")
         with gr.Row():
             fx_flat_btn = gr.Button("Flat (off)")
-            fx_karaoke_btn = gr.Button("Karaoke echo", variant="primary")
+            fx_clarity_btn = gr.Button("Voice clarity", variant="primary")
+            fx_karaoke_btn = gr.Button("Karaoke echo")
             fx_deep_btn = gr.Button("Deep echo")
             fx_bass_btn = gr.Button("Bass boost")
         fx_gain.input(lambda v: on_fx(gain=float(v) / 100.0), inputs=fx_gain, outputs=status)
+        fx_lowcut.input(lambda v: on_fx(low_cut_hz=float(v)), inputs=fx_lowcut, outputs=status)
         fx_bass.input(lambda v: on_fx(bass_db=float(v)), inputs=fx_bass, outputs=status)
         fx_treble.input(lambda v: on_fx(treble_db=float(v)), inputs=fx_treble, outputs=status)
         fx_echo.input(lambda v: on_fx(echo_level=float(v) / 100.0), inputs=fx_echo, outputs=status)
         fx_delay.input(lambda v: on_fx(echo_delay_ms=float(v)), inputs=fx_delay, outputs=status)
         fx_fb.input(lambda v: on_fx(echo_feedback=float(v) / 100.0), inputs=fx_fb, outputs=status)
-        fx_outputs = [status, fx_gain, fx_bass, fx_treble, fx_echo, fx_delay, fx_fb]
+        fx_outputs = [status, fx_gain, fx_bass, fx_treble, fx_echo, fx_delay, fx_fb, fx_lowcut]
         fx_flat_btn.click(lambda: on_fx_preset("flat"), outputs=fx_outputs)
+        fx_clarity_btn.click(lambda: on_fx_preset("clarity"), outputs=fx_outputs)
         fx_karaoke_btn.click(lambda: on_fx_preset("karaoke"), outputs=fx_outputs)
         fx_deep_btn.click(lambda: on_fx_preset("deep"), outputs=fx_outputs)
         fx_bass_btn.click(lambda: on_fx_preset("bass"), outputs=fx_outputs)
+
+        meq0 = engine.music_eq
+        gr.Markdown(
+            "### Music EQ — BlackHole / system audio (all devices: Mac speaker + phones)"
+        )
+        with gr.Row():
+            meq_bass = gr.Slider(
+                -12, 12, meq0["bass_db"], step=1, label="Music bass (dB)",
+                info="Low shelf ~120 Hz. 0 dB = Flat = bit-exact original sound.",
+            )
+            meq_treble = gr.Slider(
+                -12, 12, meq0["treble_db"], step=1, label="Music treble (dB)",
+                info="High shelf ~4 kHz. 0 dB = Flat = bit-exact original sound.",
+            )
+        with gr.Row():
+            meq_flat_btn = gr.Button("Flat (bit-exact)", variant="primary")
+            meq_bass_btn = gr.Button("Bass +5 dB")
+            meq_treble_btn = gr.Button("Treble +3 dB")
+            meq_warm_btn = gr.Button("Warm")
+            meq_party_btn = gr.Button("Party (bass+treble)")
+        meq_bass.input(lambda v: on_music_eq(bass_db=float(v)), inputs=meq_bass, outputs=status)
+        meq_treble.input(lambda v: on_music_eq(treble_db=float(v)), inputs=meq_treble, outputs=status)
+        meq_outputs = [status, meq_bass, meq_treble]
+        meq_flat_btn.click(lambda: on_music_eq_preset("flat"), outputs=meq_outputs)
+        meq_bass_btn.click(lambda: on_music_eq_preset("bass"), outputs=meq_outputs)
+        meq_treble_btn.click(lambda: on_music_eq_preset("treble"), outputs=meq_outputs)
+        meq_warm_btn.click(lambda: on_music_eq_preset("warm"), outputs=meq_outputs)
+        meq_party_btn.click(lambda: on_music_eq_preset("party"), outputs=meq_outputs)
 
         timer = gr.Timer(1.0)
         timer.tick(refresh, outputs=[status, clients, dev_state, src, inp])

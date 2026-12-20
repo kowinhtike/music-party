@@ -100,6 +100,9 @@ class TransparentPathTest(unittest.TestCase):
         eng._sinc_k = np.arange(-SINC_HALF + 1, SINC_HALF + 1, dtype=np.float64)
         eng.anchor_ms = None
         eng._relock_pending = False
+        eng.music_eq = {"bass_db": 0.0, "treble_db": 0.0}
+        eng._eq_state = np.zeros((4, eng.channels), dtype=np.float64)
+        eng._eq_coef = None
         eng.delay_ms = 700.0
         eng.mic_delay_ms = 60.0
         eng.mac_latency_ms = 34.4
@@ -409,6 +412,7 @@ class MicFxTest(unittest.TestCase):
         eng._fx_lock = threading.Lock()
         eng.mic_fx = {
             "gain": 1.0,
+            "low_cut_hz": 0.0,
             "bass_db": 0.0,
             "treble_db": 0.0,
             "echo_level": 0.0,
@@ -420,6 +424,8 @@ class MicFxTest(unittest.TestCase):
         eng._echo_wp = 0
         eng._fx_lp_bass = np.zeros(eng.channels, dtype=np.float64)
         eng._fx_lp_treble = np.zeros(eng.channels, dtype=np.float64)
+        eng._fx_hp_x = np.zeros(eng.channels, dtype=np.float64)
+        eng._fx_hp_y = np.zeros(eng.channels, dtype=np.float64)
         return eng
 
     def test_neutral_is_bit_transparent(self):
@@ -467,6 +473,81 @@ class MicFxTest(unittest.TestCase):
 
     def test_set_mic_fx_clamps(self):
         eng = self.make()
-        eng.set_mic_fx(gain=9.0, bass_db=-99.0, echo_level=3.0, echo_delay_ms=9999.0, echo_feedback=5.0)
+        eng.set_mic_fx(gain=9.0, low_cut_hz=999.0, bass_db=-99.0, echo_level=3.0, echo_delay_ms=9999.0, echo_feedback=5.0)
         f = eng.mic_fx
-        self.assertEqual((f["gain"], f["bass_db"], f["echo_level"], f["echo_delay_ms"], f["echo_feedback"]), (2.0, -12.0, 1.0, 400.0, 0.8))
+        self.assertEqual(
+            (f["gain"], f["low_cut_hz"], f["bass_db"], f["echo_level"], f["echo_delay_ms"], f["echo_feedback"]),
+            (2.0, 200.0, -12.0, 1.0, 400.0, 0.8),
+        )
+
+    def test_low_cut_removes_rumble_but_keeps_voice(self):
+        import math
+
+        def gain_db(freq, low_cut):
+            eng = self.make()
+            eng.set_mic_fx(low_cut_hz=low_cut)
+            n = np.arange(48000)
+            tone = (0.2 * np.sin(2 * np.pi * freq * n / eng.sr)).astype(np.float32)
+            tone = np.repeat(tone[:, None], 2, axis=1)
+            y = np.concatenate([eng._process_mic(tone[i : i + 480]) for i in range(0, 48000, 480)])[:, 0]
+            rms_in = math.sqrt(float(np.mean(tone[24000:, 0] ** 2)))
+            rms_out = math.sqrt(float(np.mean(y[24000:] ** 2)))
+            return 20 * math.log10(rms_out / rms_in)
+
+        self.assertLess(gain_db(30.0, 90.0), -6.0)  # rumble strongly attenuated
+        self.assertLess(abs(gain_db(1000.0, 90.0)), 1.0)  # voice band untouched
+        self.assertLess(abs(gain_db(30.0, 0.0)), 1e-6)  # 0 Hz = bypass
+
+
+class MusicEqTest(unittest.TestCase):
+    """Optional music tone controls: Flat is a bit-exact bypass."""
+
+    def make(self):
+        import threading
+
+        eng = AudioEngine.__new__(AudioEngine)
+        eng.sr = 48000
+        eng.channels = 2
+        eng._fx_lock = threading.Lock()
+        eng.music_eq = {"bass_db": 0.0, "treble_db": 0.0}
+        eng._eq_state = np.zeros((4, eng.channels), dtype=np.float64)
+        eng._eq_coef = None
+        return eng
+
+    def test_flat_is_bit_exact_bypass(self):
+        eng = self.make()
+        x = np.random.default_rng(3).uniform(-0.9, 0.9, (480, 2)).astype(np.float32)
+        y = eng._eq_music(x)
+        np.testing.assert_array_equal(y, x)
+        self.assertIs(y, x)
+
+    def _gain_db(self, eng, freq):
+        import math
+
+        n = np.arange(48000)
+        tone = (0.2 * np.sin(2 * np.pi * freq * n / eng.sr)).astype(np.float32)
+        tone = np.repeat(tone[:, None], 2, axis=1)
+        y = np.concatenate([eng._eq_music(tone[i : i + 480]) for i in range(0, 48000, 480)])[:, 0]
+        rms_in = math.sqrt(float(np.mean(tone[24000:, 0] ** 2)))
+        rms_out = math.sqrt(float(np.mean(y[24000:] ** 2)))
+        return 20 * math.log10(rms_out / rms_in)
+
+    def test_bass_shelf_boosts_lows_only(self):
+        eng = self.make()
+        eng.set_music_eq(bass_db=5.0)
+        self.assertGreater(self._gain_db(eng, 50.0), 3.5)
+        self.assertLess(abs(self._gain_db(eng, 8000.0)), 0.5)
+
+    def test_treble_shelf_boosts_highs_only(self):
+        eng = self.make()
+        eng.set_music_eq(treble_db=4.0)
+        self.assertGreater(self._gain_db(eng, 10000.0), 2.0)
+        self.assertLess(abs(self._gain_db(eng, 200.0)), 0.5)
+
+    def test_clamps_and_flat_resets(self):
+        eng = self.make()
+        eng.set_music_eq(bass_db=99.0, treble_db=-99.0)
+        self.assertEqual((eng.music_eq["bass_db"], eng.music_eq["treble_db"]), (12.0, -12.0))
+        eng.set_music_eq(bass_db=0.0, treble_db=0.0)
+        x = np.random.default_rng(4).uniform(-0.5, 0.5, (480, 2)).astype(np.float32)
+        np.testing.assert_array_equal(eng._eq_music(x), x)
