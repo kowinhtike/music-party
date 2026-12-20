@@ -25,7 +25,13 @@ def build_admin(engine: AudioEngine, hub: Hub, phone_url: str = "") -> gr.Blocks
         if s["source"] == "mix":
             mix_line = (
                 f"**Mix (karaoke)** · {s['input']} + 🎤 {s.get('mic_input', '')}"
-                f"  ·  mic underruns {s.get('mix_underruns', 0)} / drops {s.get('mix_drops', 0)}"
+                f"  ·  mic underruns {s.get('mix_underruns', 0)}"
+            )
+        mic_delay_line = ""
+        if s.get("mic_input"):
+            mic_delay_line = (
+                f"**Mic delay M** · {s['mic_delay_ms']:.0f} ms  →  Mac monitor "
+                f"{s['mic_monitor_delay_ms']:.0f} ms · phones {s['mic_phone_delay_ms']:.0f} ms"
             )
         fx = s.get("mic_fx", {})
         fx_active = (
@@ -47,6 +53,7 @@ def build_admin(engine: AudioEngine, hub: Hub, phone_url: str = "") -> gr.Blocks
                 "",
                 f"**Source** · `{s['source']}` → {s['input']}{in_note}",
                 *([mix_line] if mix_line else []),
+                *([mic_delay_line] if mic_delay_line else []),
                 *([fx_line] if fx_line else []),
                 f"**Output** · {s['output']}",
                 f"**Global delay L** · {s['delay_ms']:.0f} ms",
@@ -207,6 +214,10 @@ def build_admin(engine: AudioEngine, hub: Hub, phone_url: str = "") -> gr.Blocks
         engine.set_mute(not bool(on))
         return status_md()
 
+    def on_mic_delay(v: float) -> str:
+        engine.set_mic_delay_ms(float(v))
+        return status_md()
+
     def on_output(name: str) -> str:
         try:
             engine.set_output(name)
@@ -277,6 +288,15 @@ def build_admin(engine: AudioEngine, hub: Hub, phone_url: str = "") -> gr.Blocks
                 )
                 auto_btn = gr.Button("Auto-tune L", variant="secondary")
                 auto_note = gr.Markdown("")
+                mic_delay = gr.Slider(
+                    minimum=20,
+                    maximum=1000,
+                    value=float(engine.mic_delay_ms),
+                    step=5,
+                    label="Mic delay M (ms) — vocal latency (Mix / Mic)",
+                    info="Mac speaker hears the voice M ms after it is sung (min ≈ output latency + 20 ms). "
+                    "Phones always get ≥ 250 ms so the vocal stays aligned with the music they play.",
+                )
                 gr.Markdown("### Speaker playback")
                 play = gr.Checkbox(
                     label="Play captured audio on the Mac speaker",
@@ -399,6 +419,7 @@ def build_admin(engine: AudioEngine, hub: Hub, phone_url: str = "") -> gr.Blocks
         demo.load(refresh, outputs=[status, clients, dev_state])
 
         delay.release(on_delay, inputs=delay, outputs=status)
+        mic_delay.release(on_mic_delay, inputs=mic_delay, outputs=status)
         auto_btn.click(on_auto_tune, outputs=[status, delay, auto_note])
         master.input(on_master, inputs=master, outputs=status)
         mute_all_btn.click(lambda: on_mute_all(True))

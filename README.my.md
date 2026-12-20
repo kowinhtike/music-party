@@ -85,6 +85,7 @@ Mac ပေါ်က control panel က `http://127.0.0.1:8080/admin` (Gradio)။
 | **Play captured audio on the Mac speaker** | BlackHole ကနေ ဖမ်းထားတဲ့ အသံကို speaker ထဲ ထုတ်/တိတ် (mute) |
 | **Output device** | speaker device ပြောင်း (stream ပြန်ဖွင့်တယ်) |
 | **Audio source** | `blackhole` (system audio) / `mic` (mic တစ်ခုတည်း) / **`mix` (BlackHole + mic တစ်ပြိုင်နက် — karaoke 🎤)** / `tone` ပြောင်း |
+| **Mic delay M** | mic အတွက် သီးသန့် delay (20–1000 ms, default 60) — သီချင်း delay `L` နဲ့ မသက်ဆိုင်ဘဲ ကိုယ်ပိုင်ရွှေ့။ Mac speaker က mic ကို realtime (M ms၊ အနည်းဆုံး Mac output latency + 30 ms = default 64.4 ms) ထုတ်ပြီး ဖုန်းတွေက vocal ကို ≥ 250 ms ကြိုပို့လို့ သီချင်းနဲ့ ကိုက်နေတယ် |
 | **Microphone FX** | mic အတွက် sound-card style — Mic volume (0–200%), Bass (±12 dB), Treble (±12 dB), Echo level / Echo delay (60–400 ms) / Echo repeat (0–80%) slider ၆ ခု + preset ခလုတ်များ (Flat, Karaoke echo, Deep echo, Bass boost) |
 | **Input device** | BlackHole မဟုတ်တဲ့ input ရွေးချယ် — mono microphone (external USB mic, built-in mic) တွေလည်း ပါတယ်၊ stereo ဖြစ်အောင် အလိုလို ပွားပေးတယ် (status မှာ `mono → stereo`) |
 | Status | delay, Mac path delay, buffer fill, xruns, chunks, connected phones, master volume — ၁ စက္ကန့်တစ်ခါ refresh |
@@ -113,7 +114,7 @@ Gradio UI မလိုရင် `--no-admin` ထည့်ပြီး ပိတ�
 
 1. **Capture** — BlackHole ကို input အနေနဲ့ ဖွင့်ပြီး 48kHz stereo block တွေ ဖတ်တယ်။ block တစ်ခုချင်းစီကို host monotonic time နဲ့ stamp လုပ်တယ်။
 2. **Ring buffer** — 20 စက္ကန့်စာ buffer၊ absolute sample index နဲ့ ရေးတယ်။
-3. **Mac speaker** — output callback က `write_pos − target_fill` နေရာကနေ ဖတ်တယ်။ PI controller က fill ကို target မှာ ချိန်ထားတာမို့ clock drift ကို ဖမ်းယူပေးတယ်။ Output latency ကို နုတ်ထားတာမို့ speaker က `t + L` မှာ တကယ်ထွက်တယ်။
+3. **Mac speaker** — output callback က wall clock နဲ့ ချိန်ထားတဲ့ playhead (`(now − anchor) − target_fill`, `target_fill = L − mac output latency`) နေရာကနေ ဖတ်တယ်။ Controller က ကျန်တဲ့ clock drift လေးကိုပဲ ညှိတာမို့ speaker က `t + L` မှာ တိတိကျကျထွက်တယ်။ Karaoke Mix မှာ mic ကို `mic_ring` ထဲ timeline အတိုင်း ရေးပြီး speaker က `L − M_monitor` (M_monitor = max(M, mac latency + 30 ms)) နေရာက ဖတ်တာမို့ mic အသံကို speaker မှာ realtime (default 64.4 ms) ကြားရတယ်။
 4. **Browsers** — chunk တစ်ခုစီမှာ `seq`, `frames`, `playout_ms` header ပါတယ်။ Client က WS ping/pong (NTP-style, min-RTT filter) နဲ့ host clock ↔ `performance.now()` offset ကို ရှာပြီး `getOutputTimestamp()` နဲ့ AudioContext time ကို တွက်တယ်။ AudioWorklet (https/localhost) က `playAt` အချိန်တိတိမှာ ဖွင့်တယ်။ http LAN မှာ worklet မရလို့ 100ms batch တွေကို `AudioBufferSourceNode` နဲ့ ဖွင့်တယ်။
 5. **Calibration** — browser ရဲ့ `outputLatency` က Android မှာ မတိကျတတ်လို့ UI ထဲက **Sync offset** slider (±100ms) နဲ့ device တစ်လုံးချင်း ညှိလို့ရတယ်။
 

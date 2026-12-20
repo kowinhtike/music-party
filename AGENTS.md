@@ -51,11 +51,33 @@ whose name contains "speaker" and skips virtual ones).
 - Capture (`AudioEngine._push`) stamps every block with host monotonic ms:
   `capture_ms = anchor_ms + total_written / 48000 * 1000`, `playout_ms = capture_ms + L`.
   This `playout_ms` goes into the chunk header and is the *only* clock browsers need.
-- **Mac speaker path**: the output callback reads the ring buffer at
-  `total_written - target_fill`, where `target_fill = mac_delay_ms`,
-  `mac_delay_ms = max(20, L - mac_latency_ms)`. A slow PI controller
-  (`corr = clamp(err / (target*20), ±0.01)`) absorbs clock drift.
-  So the speaker is also at `t + L` (minus its own output latency).
+- **Mac speaker path (wall-clock locked)**: the output callback reads the ring at
+  a fractional `playhead` that is locked to the wall clock, not to the buffer
+  fill: `target_ph = (now_ms() - anchor_ms)/1000*sr - target_fill`, where
+  `target_fill = mac_delay_ms`, `mac_delay_ms = max(20, L - mac_latency_ms)`.
+  The slow controller (`corr = clamp(err/(target_fill*20), ±0.01)`,
+  `playhead += frames*(1+corr)`) only absorbs the tiny residual / clock drift.
+  So the speaker plays `capture + L` exactly (minus its own output latency).
+  - **Do not go back to a fill-based playhead** (`playhead = total_written - target_fill`):
+    BlackHole delivers audio in ~85 ms bursts and can run up to ~130 ms *ahead*
+    of the wall clock, so the fill-based playhead ran ahead too — and in Mix mode
+    the monitor vocal read `q = playhead + (L - M_monitor)` overtook the
+    microphone write position (`_mic_written`), masking the voice to silence
+    ("mic အသံ speaker မှာ မကြားရ"). With the wall lock, `q ≈ wall - (mac_latency
+    + 30 ms)` always stays behind the mic write (measured 13–47 ms margin).
+  - **Snap on re-anchor (`_relock_pending`)**: whenever `_push` pins a new anchor
+    (first block or resync), set `_relock_pending = True`; `_output_cb` then
+    snaps `playhead` to the new wall target. Without the snap the playhead stays
+    primed against the old anchor and runs ~200 ms ahead of the timeline (this
+    was the actual bug behind the missing vocal). `_relock()` clears the flag.
+  - **Priming waits on the wall clock**: while `playhead < 0` (and anchored),
+    each callback recomputes `playhead` from `now_ms()`, because the output
+    stream starts ~100–250 ms before the first captured block arrives; counting
+    frames from stream start made the Mac play ~250 ms early.
+  - In `_output_cb` the `fill < frames + 2*SINC_HALF` underrun guard still
+    applies; healthy live mix: `underruns 0`, `fill_ms` ≈ `target_fill_ms`
+    (+0..+90 ms from BlackHole burst lead), `resyncs` only increments at
+    startup / source switch.
 - **Mac read is transparent (windowed-sinc)**: the callback reads the ring at the
   fractional `playhead` with a 48-tap Blackman-windowed sinc
   (`SINC_HALF = 24`, `_read_resampled`). At integer playhead the weights collapse
@@ -186,10 +208,12 @@ Client → server (text JSON):
   - Phone: PCM is float32 end-to-end (no 16-bit quantisation), gain node = 1.0,
     WaveShaper bypassed (`curve = null` in `applyGain()`), contiguous batches
     have **no fades**. Samples reach the speaker unmodified.
-  - Mac: `_output_cb` reads **whole samples only** (no interpolation, no
-    filtering) — see §3. `soft_limit()` (`SOFT_KNEE = 0.95`) is a dormant safety
-    net that only runs when `engine.gain != 1.0` (impossible for in-range input
-    now that gain ≤ 1.0).
+  - Mac: `_output_cb` reads through the same windowed-sinc resampler as §3
+    (bit-exact at integer playhead, flat to 16 kHz when fractional). The vocal
+    (Mix/Mic) is summed in before the speaker gain. `soft_limit()`
+    (`SOFT_KNEE = 0.95`) is a dormant safety net that only runs when
+    `engine.gain != 1.0` (impossible for in-range input now that gain ≤ 1.0)
+    or when music + vocal exceed 1.0.
   - To make a quiet device louder, use its hardware volume keys, not digital
     gain. Lowering a trim below 100 % is still linear (same sound, quieter).
 
@@ -200,18 +224,37 @@ Client → server (text JSON):
   `engine.mic_index/mic_name` = microphone (`None` = system default input).
   `set_source("mix", mic_name)` switches the mic; `set_source("mic", name)` uses
   the mic alone; `"tone"` disables it.
-- **Burst-tolerant FIFO (`_sec_buf`, `_sec_target = block * 10`)**: BlackHole on
-  macOS delivers its audio in ~85 ms bursts (4096-frame device buffer → 8–9
-  callbacks back-to-back), while the mic arrives smoothly (2 blocks / 20 ms).
-  The mic callback appends blocks to `_sec_buf`; the primary callback
-  (`_mix_in`) drains exactly one block per primary block. The FIFO must hold one
-  full burst (10 blocks = 100 ms) *before* the burst arrives, so the mic is
-  started first and `_start_input` sleeps 0.15 s to pre-fill it. Occupancy above
-  target is clock drift: excess ≤ 480 samples is removed at the quietest
-  transition of the block, larger surplus (startup) is discarded from the front.
-  Empty FIFO → zeros + `stats.mix_underruns`. Healthy mix: `mix_underruns` and
-  `mix_drops` frozen after startup, `chunks` ≈ 100/s. A target below one burst
-  (e.g. 8 blocks) causes sawtooth underrun/drop cycles and choppy mic audio.
+- **Two rings, two delays (`mic_ring`, `_mic_pos`, `_mic_written`)**: the
+  microphone has its **own** delay `M = mic_delay_ms` (20..1500, default 60),
+  independent of the music delay `L`. Vocal blocks (after FX) are written into
+  `mic_ring` at their **timeline position** (`_mic_pos`, re-pinned to
+  `(t - anchor)/1000*sr` on the first block after `_mic_realign`; `_mic_written`
+  is the exclusive valid upper bound). `_mic_pos` then advances **by frames only**
+  — never pulled toward wall clock (nudging without resampling overlaps/gaps
+  neighbouring blocks and roughens the voice). The music ring is untouched by
+  the mic; both outputs read the vocal from `mic_ring` at different offsets:
+  - **Mac monitor**: `M_monitor = min(L, max(M, mac_latency_ms + 30))`
+    (`MONITOR_MARGIN_MS = 30`); `_output_cb` adds
+    `_read_resampled(playhead + (L - M_monitor)*sr/1000, ring=mic_ring,
+    valid_to=_mic_written)` (samples at/after `_mic_written` masked to zero).
+    With default settings: M 60 → monitor 64.4 ms (mac latency 34.4 + 30).
+    Measured mic-to-speaker path is stable (margin 13–47 ms behind the mic
+    write, 0 dropouts, vocal read RMS equals the injected tone exactly).
+  - **Phones**: `M_phone = min(L, max(M, PHONE_MIC_MIN_MS = 280))`. `_push`
+    queues `(emit_at, seq, playout_ms, pos, block)` in `_pending` with
+    `emit_at = capture_ms + (L - M_phone) + PHONE_MIC_MARGIN_MS (30)`;
+    `_emit_loop` (thread, condition var `_emit_cv`) emits when due and
+    `_build_phone_payload` sums the music block with the vocal at
+    `pos + (L - M_phone)*sr/1000` (zeros + `stats.mix_underruns` if not yet
+    captured). Phones therefore stay aligned and get ≥ 250 ms transmission lead.
+  - The old burst-tolerant FIFO (`_sec_buf` / `_sec_target`) is **gone** — do
+    not reintroduce a FIFO between BlackHole and mic: the two devices' burst
+    patterns differ and any fixed target either underruns or drops samples.
+    Source `"mic"` (vocal only) runs `_silence_loop`, which pushes zero music
+    blocks at 100 blocks/s to drive the timeline/chunks exactly like mix mode.
+  - Healthy live mix: `chunks` ≈ 100/s, `underruns 0`, `xruns 0`,
+    `mix_underruns 0` (frozen), `mic_monitor_delay_ms 64.4`,
+    `mic_phone_delay_ms 280`.
 - **Mic FX chain (`_process_mic`, `engine.mic_fx`, `set_mic_fx(**kw)`)**:
   applied to the microphone signal in `mic` and `mix` modes (not to BlackHole):
   `gain` 0..2 → `bass_db` ±12 (first-order low shelf ~180 Hz) → `treble_db` ±12
@@ -346,7 +389,8 @@ curl -s -X POST http://127.0.0.1:8080/api/volume -H 'Content-Type: application/j
 | "bick bick" ticks | `getOutputTimestamp()` read per chunk → jitter | single affine anchor |
 | Cascade of late batches after a stall | time-based early flush | flush only on full batch or real gap; `maybeFlush` after startAt+0.2 |
 | Batch boundary click | step between buffers | 1 ms fade only at non-contiguous starts / broken ends (`flushBatch`) |
-| Mic choppy / dropped in Mix | FIFO target smaller than a BlackHole burst | `_sec_target = block * 10`, mic stream started first + 0.15 s pre-fill |
+| Mic choppy / dropped in Mix | A FIFO between BlackHole bursts and the mic (removed) | Mic has its own ring (`mic_ring`) and delay `M`; music and vocal are summed per output, no FIFO |
+| Mic not heard on the Mac speaker in Mix | Fill-based playhead ran ahead of the mic write, or playhead primed against a stale anchor after the first-block resync | Wall-clock locked playhead + `_relock_pending` snap on re-anchor + wall-clock priming; monitor margin `mac_latency + 30 ms` |
 | "Radio fx" on phones | effective gain > 1.0 into tanh limiter | all gains capped at 1.0; limiter bypassed (`curve = null`) |
 | "Muffled" Mac sound | linear interpolation resampling | 48-tap windowed-sinc `_read_resampled` |
 | Devices keep running old JS after reload | browser cache | `no-store` headers + `?v=N` |

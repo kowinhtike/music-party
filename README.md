@@ -31,7 +31,7 @@ System audio ──▶ BlackHole 2ch ──▶ 48 kHz ring buffer ──▶ +L m
   and no resampling on the phone, and whole-sample, unfiltered reads on the Mac speaker, so what
   you hear is the original track, not a processed copy. All gains are capped at 100 %.
 - **Any input works** — BlackHole, a stereo interface, or a mono microphone (external USB mic, built-in mic): mono inputs are duplicated to stereo automatically.
-- **Karaoke Mix** — capture **BlackHole (system audio) and a microphone at the same time** and sum them, so you can sing over the music on every phone.
+- **Karaoke Mix** — capture **BlackHole (system audio) and a microphone at the same time** and sum them, so you can sing over the music on every phone. The vocal has its **own delay M** (`Mic delay M` slider, 20–1000 ms, default 60), independent of the music delay L: the Mac speaker monitors your voice in near real time (M, never less than Mac output latency + 30 ms → 64.4 ms at default), while phones receive the vocal ≥ 250 ms ahead so it stays in sync with the music they play. A healthy mix shows `mix underruns 0` and `underruns 0`.
 - **Sound-card style Mic FX** — mic volume, Bass (±12 dB), Treble (±12 dB), Echo level / delay / repeat, with one-click presets (Flat, Karaoke echo, Deep echo, Bass boost).
 - **Simple HTTP API** for scripting (`GET /api/status`, `POST /api/volume`).
 - Single Python process, vanilla JS frontend, no build step.
@@ -128,9 +128,10 @@ curl -X POST http://127.0.0.1:8080/api/volume -H 'Content-Type: application/json
 
 1. **Capture** — BlackHole is opened as a 48 kHz stereo input; every 10 ms block is stamped with a
    host monotonic timestamp and written to a 20 s ring buffer.
-2. **Delay line** — the Mac output callback reads at `write_pos − target_fill`, where
-   `target_fill = L − mac_output_latency`; a slow PI controller tracks clock drift. The speaker
-   therefore plays at `t + L` as well.
+2. **Delay line** — the Mac output callback reads at a fractional playhead locked to the wall
+   clock: `playhead = (now − anchor) − target_fill`, where `target_fill = L − mac_output_latency`;
+   a slow PI controller only absorbs the residual clock drift. The speaker therefore plays at
+   `t + L` as well.
 3. **Broadcast** — each captured block becomes one binary WebSocket frame:
    `struct "<IId"` (`seq`, `frames`, `playout_ms`) followed by interleaved **float32** stereo PCM
    (lossless — no quantisation, no clipping).

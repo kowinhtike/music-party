@@ -99,10 +99,16 @@ class TransparentPathTest(unittest.TestCase):
         eng._ar = np.arange(eng.block, dtype=np.int64)
         eng._sinc_k = np.arange(-SINC_HALF + 1, SINC_HALF + 1, dtype=np.float64)
         eng.anchor_ms = None
+        eng._relock_pending = False
         eng.delay_ms = 700.0
+        eng.mic_delay_ms = 60.0
+        eng.mac_latency_ms = 34.4
         eng.seq = 0
         eng.chunks = queue.Queue(maxsize=10)
         eng.source = "blackhole"
+        eng._mic_active = False
+        eng.mic_ring = np.zeros((eng.size, 2), dtype=np.float32)
+        eng._mic_written = 0
         return eng
 
     def test_chunk_payload_is_lossless_float32(self):
@@ -160,66 +166,176 @@ class TransparentPathTest(unittest.TestCase):
         np.testing.assert_allclose(y, 0.5, atol=1e-6)
 
 
-class MixInTest(unittest.TestCase):
-    """Karaoke mix: primary (BlackHole) + microphone FIFO are summed 1:1."""
+class MicDelayTest(unittest.TestCase):
+    """Karaoke: the microphone has its own delay M, independent of the music delay L.
 
-    def make(self):
+    * Mac monitor hears the vocal M_monitor = max(M, mac_latency + 30 ms) after singing.
+    * Phones get the vocal aligned with the music they play, which needs
+      M_phone = max(M, 280 ms) of lead, so their chunks are emitted L - M_phone later.
+    """
+
+    def make(self, delay_ms=700.0, mic_delay_ms=60.0, mac_latency_ms=34.4):
+        import queue
         import threading
 
-        from music_party.audio_engine import EngineStats
+        from music_party.audio_engine import SINC_HALF, EngineStats, now_ms
 
         eng = AudioEngine.__new__(AudioEngine)
+        eng.sr = 48000
         eng.channels = 2
         eng.block = 480
-        eng.sr = 48000
-        eng._mix_lock = threading.Lock()
-        eng._sec_buf = np.zeros((0, 2), dtype=np.float32)
-        eng._sec_target = 480 * 10
-        eng._sec_max_extra = 480 * 2
+        eng.size = 48000 * 2
+        eng.ring = np.zeros((eng.size, 2), dtype=np.float32)
+        eng.mic_ring = np.zeros((eng.size, 2), dtype=np.float32)
+        eng.lock = threading.Lock()
+        eng.total_written = 4800
+        eng.playhead = 0.0
+        eng.target_fill = 4800.0
         eng.stats = EngineStats()
+        eng.muted = False
+        eng.gain = 1.0
+        eng._ar = np.arange(eng.block, dtype=np.int64)
+        eng._sinc_k = np.arange(-SINC_HALF + 1, SINC_HALF + 1, dtype=np.float64)
+        # wall clock locked: playhead 0 corresponds to (now - anchor) = target_fill
+        eng.anchor_ms = now_ms() - (eng.playhead + eng.target_fill) / eng.sr * 1000.0
+        eng._relock_pending = False
+        eng.delay_ms = delay_ms
+        eng.mic_delay_ms = mic_delay_ms
+        eng.mac_latency_ms = mac_latency_ms
+        eng._mic_active = True
+        eng._mic_pos = 0.0
+        eng._mic_written = 0
+        eng._mic_realign = True
+        eng.seq = 0
+        eng.chunks = queue.Queue(maxsize=10)
+        eng.source = "mix"
         return eng
 
-    def test_sums_primary_and_mic(self):
-        eng = self.make()
-        eng._sec_buf = np.full((480 * 10, 2), 0.1, dtype=np.float32)
-        primary = np.full((480, 2), 0.2, dtype=np.float32)
-        out = eng._mix_in(primary)
-        np.testing.assert_allclose(out, 0.3, atol=1e-6)
-        self.assertEqual(len(eng._sec_buf), 480 * 9)  # target (10 blocks) minus the block just used
-        self.assertEqual(eng.stats.mix_underruns, 0)
-        self.assertEqual(eng.stats.mix_drops, 0)
+    def test_monitor_delay_is_m_clamped_to_output_latency(self):
+        eng = self.make(mic_delay_ms=60.0)
+        self.assertAlmostEqual(eng._monitor_mic_delay_ms(), 64.4)  # mac latency 34.4 + 30 ms margin
+        eng.set_mic_delay_ms(20.0)
+        self.assertAlmostEqual(eng._monitor_mic_delay_ms(), 64.4)  # cannot go below mac latency + 30
+        eng.set_mic_delay_ms(120.0)
+        self.assertAlmostEqual(eng._monitor_mic_delay_ms(), 120.0)
+        eng2 = self.make(delay_ms=40.0, mic_delay_ms=60.0)
+        self.assertAlmostEqual(eng2._monitor_mic_delay_ms(), 40.0)  # never later than the music
 
-    def test_short_fifo_pads_with_silence(self):
+    def test_phone_delay_keeps_lead_for_network(self):
+        eng = self.make(mic_delay_ms=60.0)
+        self.assertAlmostEqual(eng._phone_mic_delay_ms(), 280.0)
+        eng.set_mic_delay_ms(400.0)
+        self.assertAlmostEqual(eng._phone_mic_delay_ms(), 400.0)
+        eng2 = self.make(delay_ms=150.0, mic_delay_ms=60.0)
+        self.assertAlmostEqual(eng2._phone_mic_delay_ms(), 150.0)
+
+    def test_set_mic_delay_ms_clamps(self):
         eng = self.make()
-        primary = np.full((480, 2), 0.2, dtype=np.float32)
-        out = eng._mix_in(primary)
-        np.testing.assert_allclose(out, 0.2, atol=1e-7)
+        self.assertEqual(eng.set_mic_delay_ms(1.0), 20.0)
+        self.assertEqual(eng.set_mic_delay_ms(99999.0), 1500.0)
+
+    def test_mic_write_places_samples_on_timeline(self):
+        eng = self.make()
+        eng._reanchor_locked = lambda t: setattr(eng, "anchor_ms", t - eng.total_written / eng.sr * 1000.0)
+        eng.anchor_ms = 1000.0 - eng.total_written / eng.sr * 1000.0
+        block = np.full((480, 2), 0.25, dtype=np.float32)
+        eng._write_mic_locked(block, 1000.0)  # t == anchor + 100 ms -> timeline pos 4800
+        self.assertEqual(eng._mic_written, 4800 + 480)
+        np.testing.assert_allclose(eng.mic_ring[4800:5280], 0.25)
+        eng._write_mic_locked(block, 1010.0)
+        self.assertEqual(eng._mic_written, 4800 + 960)
+
+    def test_phone_chunk_adds_vocal_at_l_minus_m_phone(self):
+        eng = self.make(delay_ms=700.0, mic_delay_ms=60.0)
+        ramp = (np.arange(eng.size, dtype=np.float32) / 100000.0)
+        eng.mic_ring[:] = ramp[:, None]
+        eng._mic_written = 10**9
+        pos = 5000
+        block = np.zeros((480, 2), dtype=np.float32)
+        payload = eng._build_phone_payload(1, 12345.0, pos, block)
+        seq, frames, playout = HEADER.unpack_from(payload, 0)
+        self.assertEqual((seq, frames, playout), (1, 480, 12345.0))
+        pcm = np.frombuffer(payload, dtype="<f4", offset=HEADER.size).reshape(-1, 2)
+        q0 = pos + int(round((700.0 - 280.0) / 1000.0 * 48000))  # 20160 samples later
+        np.testing.assert_allclose(pcm[:, 0], eng.mic_ring[q0 : q0 + 480, 0])
+        self.assertEqual(eng.stats.mix_underruns, 0)
+
+    def test_phone_chunk_before_vocal_exists_counts_underrun(self):
+        eng = self.make()
+        eng._mic_written = 0
+        payload = eng._build_phone_payload(1, 1.0, 5000, np.zeros((480, 2), dtype=np.float32))
+        pcm = np.frombuffer(payload, dtype="<f4", offset=HEADER.size)
+        self.assertEqual(float(np.max(np.abs(pcm))), 0.0)
         self.assertEqual(eng.stats.mix_underruns, 1)
 
-    def test_large_surplus_is_discarded_from_the_front(self):
-        eng = self.make()
-        # 20 blocks buffered at startup -> trimmed back to target (10 blocks)
-        eng._sec_buf = (np.arange(480 * 20, dtype=np.float32) / 20000.0).repeat(2).reshape(-1, 2)
-        out = eng._mix_in(np.zeros((480, 2), dtype=np.float32))
-        self.assertEqual(eng.stats.mix_drops, 480 * 10)
-        np.testing.assert_allclose(out[:, 0], np.arange(480 * 10, 480 * 11, dtype=np.float32) / 20000.0, atol=1e-7)
-        self.assertEqual(len(eng._sec_buf), 480 * 9)
+    def test_mac_output_sums_vocal_at_monitor_delay(self):
+        eng = self.make(delay_ms=700.0, mic_delay_ms=60.0)
+        eng.total_written = 4800
+        music = np.full((eng.size, 2), 0.1, dtype=np.float32)
+        vocal = np.full((eng.size, 2), 0.2, dtype=np.float32)
+        eng.ring[:] = music
+        eng.mic_ring[:] = vocal
+        eng._mic_written = 10**9
+        out = np.zeros((480, 2), dtype=np.float32)
+        eng._output_cb(out, 480, None, None)
+        # music at playhead 0 + vocal captured (700 - 60) ms = 30720 samples later
+        q = int(round((700.0 - 60.0) / 1000.0 * 48000))
+        self.assertGreater(q, 0)
+        np.testing.assert_allclose(out, 0.3, atol=1e-6)
 
-    def test_small_drift_drops_only_the_excess_samples(self):
-        eng = self.make()
-        rng = np.random.default_rng(5)
-        eng._sec_buf = rng.uniform(-0.2, 0.2, (480 * 10 + 3, 2)).astype(np.float32)
-        out = eng._mix_in(np.zeros((480, 2), dtype=np.float32))
-        self.assertEqual(out.shape, (480, 2))
-        self.assertEqual(eng.stats.mix_drops, 3)
-        self.assertEqual(len(eng._sec_buf), 480 * 9)
+    def test_mac_output_without_vocal_yet_is_music_only(self):
+        eng = self.make(delay_ms=700.0, mic_delay_ms=60.0)
+        eng.total_written = 4800
+        eng.ring[:] = 0.1
+        eng._mic_written = 0
+        out = np.zeros((480, 2), dtype=np.float32)
+        eng._output_cb(out, 480, None, None)
+        np.testing.assert_allclose(out, 0.1, atol=1e-6)
+        self.assertEqual(eng.stats.mix_underruns, 0)
 
-    def test_sum_above_full_scale_is_soft_limited(self):
-        eng = self.make()
-        eng._sec_buf = np.full((480 * 10, 2), 0.7, dtype=np.float32)
-        out = eng._mix_in(np.full((480, 2), 0.7, dtype=np.float32))
-        self.assertLessEqual(float(np.max(np.abs(out))), 1.0)
-        self.assertGreater(float(np.min(out)), 0.9)
+    def test_resync_snaps_playhead_to_wall_clock(self):
+        """After the capture timeline is re-pinned (first BlackHole block arrives
+        ~200 ms after the input stream starts), the Mac playhead must snap to the
+        new wall-clock target instead of running ~200 ms ahead of the timeline
+        (which made the monitor vocal read outrun the microphone write)."""
+        from music_party.audio_engine import now_ms
+
+        eng = self.make(delay_ms=700.0, mic_delay_ms=60.0)
+        eng.total_written = 48000
+        eng._mic_active = False
+        eng.ring[:] = 0.1
+        eng.playhead = 0.0  # stale: primed against the old anchor
+        eng._relock_pending = True
+        # new anchor: capture is 30 ms ahead of wall clock
+        eng.anchor_ms = now_ms() - (eng.total_written / eng.sr * 1000.0 - 30.0)
+        out = np.zeros((480, 2), dtype=np.float32)
+        eng._output_cb(out, 480, None, None)
+        self.assertFalse(eng._relock_pending)
+        target = (now_ms() - eng.anchor_ms) / 1000.0 * eng.sr - eng.target_fill
+        self.assertAlmostEqual(eng.playhead, target + 480.0, delta=200.0)
+        self.assertAlmostEqual(eng.total_written - eng.playhead, eng.target_fill + 1440.0 - 480.0, delta=400.0)
+        self.assertEqual(eng.stats.underruns, 0)
+
+    def test_priming_waits_for_wall_clock(self):
+        """The output stream may start hundreds of ms before the first captured
+        block; priming must wait target_fill after the anchor, not after the
+        output stream start."""
+        from music_party.audio_engine import now_ms
+
+        eng = self.make(delay_ms=700.0, mic_delay_ms=60.0)
+        eng.total_written = 0
+        eng._mic_active = False
+        eng.playhead = -eng.target_fill
+        eng.anchor_ms = now_ms()  # first block just arrived
+        out = np.zeros((480, 2), dtype=np.float32)
+        eng._output_cb(out, 480, None, None)
+        self.assertLess(eng.playhead, -eng.target_fill + 960.0)
+        self.assertEqual(float(np.max(np.abs(out))), 0.0)
+        # 100 ms before playout is due: still silent, playhead tracks the wall clock
+        eng.anchor_ms = now_ms() - (eng.target_fill / eng.sr * 1000.0 - 100.0)
+        eng._output_cb(out, 480, None, None)
+        self.assertAlmostEqual(eng.playhead, -4800.0, delta=960.0)
+        self.assertEqual(float(np.max(np.abs(out))), 0.0)
 
 
 class MicFxTest(unittest.TestCase):
@@ -231,7 +347,7 @@ class MicFxTest(unittest.TestCase):
         eng = AudioEngine.__new__(AudioEngine)
         eng.sr = 48000
         eng.channels = 2
-        eng._mix_lock = threading.Lock()
+        eng._fx_lock = threading.Lock()
         eng.mic_fx = {
             "gain": 1.0,
             "bass_db": 0.0,
