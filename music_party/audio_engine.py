@@ -59,6 +59,7 @@ PHONE_MIC_MARGIN_MS = 30.0  # extra wait before emitting a chunk so the vocal sa
 MONITOR_MARGIN_MS = 30.0  # monitor vocal must be captured before the output callback reads it
 MONITOR_DRIFT_MAX = 0.003  # max rate trim (±0.3 %) of the monitor vocal reader (follows the mic clock)
 MAX_VOCAL_WAIT_MS = 600.0  # emit a phone chunk without vocal if the mic has not delivered it by then
+MIC_DRIFT_MAX = 0.005  # max rate trim (±0.5 %) when resampling the mic onto the timeline
 
 
 def soft_limit(x: np.ndarray, knee: float = SOFT_KNEE) -> np.ndarray:
@@ -90,6 +91,7 @@ class EngineStats:
     resyncs: int = 0
     mix_underruns: int = 0  # vocal samples not yet captured when a mix needed them
     mix_drops: int = 0  # unused (kept for API compatibility)
+    phone_lead_ms: float = 0.0  # playout_ms - now at phone chunk emission (healthy ~230-260 ms)
     chunks: int = 0
 
 
@@ -188,6 +190,8 @@ class AudioEngine:
         self._mic_written = 0     # exclusive upper bound of valid vocal samples
         self._mic_realign = True  # re-pin _mic_pos to wall clock on the next mic block
         self._mon_pos: float | None = None  # monitor vocal read position (locked to the mic write)
+        self._mic_buf: np.ndarray | None = None  # previous mic block (right-hand context for resampling)
+        self._mic_tail: np.ndarray | None = None  # last SINC_HALF samples before _mic_buf
         # --- delayed chunk emission (phones need L - M_phone ms for the vocal) --
         self._emit_cv = threading.Condition()
         self._pending: deque[tuple[float, int, float, int, np.ndarray]] = deque()
@@ -333,6 +337,7 @@ class AudioEngine:
                         self._emit_cv.wait(0.005)  # mic write wakes us within a block
                         continue
                 self._pending.popleft()
+            self.stats.phone_lead_ms = playout_ms - now_ms()
             payload = self._build_phone_payload(seq, playout_ms, pos, block)
             self._put_chunk(payload)
 
@@ -454,29 +459,65 @@ class AudioEngine:
         self._push(np.array(block, dtype=np.float32, copy=True))
 
     def _write_mic_locked(self, block: np.ndarray, t: float) -> None:
-        """Store a vocal block in ``mic_ring`` at its timeline position. Caller holds ``self.lock``."""
+        """Store a vocal block in ``mic_ring`` at its timeline position. Caller holds ``self.lock``.
+
+        The microphone runs on its own device clock (tens–hundreds of ppm away
+        from BlackHole / the wall clock). Writing it 1:1 would let the vocal
+        drift against the music timeline: the phone chunks (emitted when the
+        vocal is available) would then fall later and later behind their
+        playout time and start being dropped as late on Wi-Fi devices. So the
+        vocal is resampled onto the wall-clock timeline (48-tap windowed sinc,
+        rate trimmed by ±0.5 % at most — flat response, no audible change), and
+        one block is held back as right-hand interpolation context (~10 ms).
+        """
         if self.anchor_ms is None:
             return
-        if self._mic_realign:
-            self._mic_pos = (t - self.anchor_ms) / 1000.0 * self.sr
+        frames = len(block)
+        if self._mic_realign or self._mic_buf is None or self._mic_tail is None:
+            # Pin the first block's end to the wall-clock timeline position.
+            target_end = (t - self.anchor_ms) / 1000.0 * self.sr
+            self._mic_pos = target_end - frames
+            self._mic_buf = np.array(block, dtype=np.float32, copy=True)
+            self._mic_tail = np.zeros((SINC_HALF, self.channels), dtype=np.float32)
             self._mic_realign = False
             self._mon_pos = None  # re-seed the monitor reader behind the new write position
-        frames = len(block)
-        q = int(round(self._mic_pos))
-        start = q % self.size
-        end = start + frames
-        if end <= self.size:
-            self.mic_ring[start:end] = block
-        else:
-            k = self.size - start
-            self.mic_ring[start:] = block[:k]
-            self.mic_ring[: end - self.size] = block[k:]
-        if q + frames > self._mic_written:
-            self._mic_written = q + frames
-        # Sample counter only: the mic position advances exactly by the frames
-        # delivered (no wall-clock pull — nudging positions without resampling
-        # would overlap or gap neighbouring blocks and roughen the voice).
-        self._mic_pos += frames
+            return
+        prev = self._mic_buf
+        n = len(prev)
+        # Timeline end this block should have (the current block is `frames` later).
+        target_end = (t - self.anchor_ms) / 1000.0 * self.sr - frames
+        err = target_end - (self._mic_pos + n)
+        corr = max(-MIC_DRIFT_MAX, min(MIC_DRIFT_MAX, err / (self.sr * 2.0)))
+        rate = 1.0 + corr
+        q0 = int(round(self._mic_pos))
+        end_pos = self._mic_pos + n * rate
+        q1 = int(round(end_pos))
+        m = q1 - q0
+        if m > 0:
+            u = (q0 + np.arange(m, dtype=np.float64) - self._mic_pos) * rate
+            ctx = np.concatenate([self._mic_tail, prev, block[:SINC_HALF]], axis=0)
+            i0 = np.floor(u).astype(np.int64)
+            frac = u - i0
+            k = self._sinc_k
+            x = frac[:, None] - k[None, :]
+            w = np.sinc(x) * (0.42 + 0.5 * np.cos(np.pi * x / SINC_HALF) + 0.08 * np.cos(2.0 * np.pi * x / SINC_HALF))
+            w /= w.sum(axis=1, keepdims=True)
+            idx = i0[:, None] + k[None, :].astype(np.int64) + SINC_HALF
+            np.clip(idx, 0, len(ctx) - 1, out=idx)
+            out = np.einsum("ft,ftc->fc", w, ctx[idx]).astype(np.float32)
+            start = q0 % self.size
+            end = start + m
+            if end <= self.size:
+                self.mic_ring[start:end] = out
+            else:
+                kk = self.size - start
+                self.mic_ring[start:] = out[:kk]
+                self.mic_ring[: end - self.size] = out[kk:]
+            if q1 > self._mic_written:
+                self._mic_written = q1
+        self._mic_pos = end_pos
+        self._mic_tail = np.array(prev[-SINC_HALF:], dtype=np.float32, copy=True)
+        self._mic_buf = np.array(block, dtype=np.float32, copy=True)
 
     def _capture_mic_cb(self, indata, frames, time_info, status) -> None:  # noqa: ARG002
         """Microphone stream ("mix" and "mic" sources): FX chain -> mic_ring."""
@@ -688,6 +729,8 @@ class AudioEngine:
             self._mic_pos = 0.0
             self._mic_realign = True
             self._mon_pos = None
+            self._mic_buf = None
+            self._mic_tail = None
             self.mic_ring.fill(0.0)
             self._reanchor_locked(now_ms())
         with self._emit_cv:
@@ -844,6 +887,7 @@ class AudioEngine:
             "mic_phone_delay_ms": round(self._phone_mic_delay_ms(), 1),
             "mix_underruns": self.stats.mix_underruns,
             "mix_drops": self.stats.mix_drops,
+            "phone_lead_ms": round(self.stats.phone_lead_ms, 1),
             "output": self.output_name,
             "samplerate": self.sr,
             "delay_ms": self.delay_ms,

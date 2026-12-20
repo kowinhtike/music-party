@@ -227,12 +227,22 @@ Client → server (text JSON):
 - **Two rings, two delays (`mic_ring`, `_mic_pos`, `_mic_written`)**: the
   microphone has its **own** delay `M = mic_delay_ms` (20..1500, default 60),
   independent of the music delay `L`. Vocal blocks (after FX) are written into
-  `mic_ring` at their **timeline position** (`_mic_pos`, re-pinned to
-  `(t - anchor)/1000*sr` on the first block after `_mic_realign`; `_mic_written`
-  is the exclusive valid upper bound). `_mic_pos` then advances **by frames only**
-  — never pulled toward wall clock (nudging without resampling overlaps/gaps
-  neighbouring blocks and roughens the voice). The music ring is untouched by
-  the mic; both outputs read the vocal from `mic_ring` at different offsets:
+  `mic_ring` at their **timeline position** — and because the mic runs on its
+  own device clock (tens–hundreds of ppm from BlackHole / wall clock), the
+  vocal is **resampled onto the wall-clock timeline** in `_write_mic_locked`
+  (48-tap windowed sinc, rate = `1 + clamp(err/(sr*2), ±MIC_DRIFT_MAX 0.005)`,
+  `err = target_end - (_mic_pos + n)`, where `target_end = (t - anchor)/1000*sr
+  - frames`). One block is held back in `_mic_buf` (with `_mic_tail` as left
+  context) as right-hand interpolation context (~10 ms latency). The first
+  block after `_mic_realign` only seeds `_mic_pos = target_end - frames`.
+  **Do not write the mic 1:1 again**: a 1:1 write lets the vocal drift against
+  the music timeline, so phone chunks (emitted when the vocal is available) fall
+  later and later behind their `playout_ms`, the client lead collapses from
+  ~250 ms to ~0 and Wi-Fi devices start dropping batches as late (stutter,
+  "အသံထစ်"). With the resampling, live `phone_lead_ms` stays ~212–254 ms and
+  client `lead_ms` ~180 ms, `late` frozen. `_mic_written` is the exclusive
+  valid upper bound. The music ring is untouched by the mic; both outputs read
+  the vocal from `mic_ring` at different offsets:
   - **Mac monitor**: `M_monitor = min(L, max(M, mac_latency_ms + 30))`
     (`MONITOR_MARGIN_MS = 30`; default M 60 → 64.4 ms). `_output_cb` reads the
     vocal at `_mon_pos`, a position locked **behind the mic write**, not relative
@@ -253,7 +263,10 @@ Client → server (text JSON):
     drift: `mix_underruns` climbed 100/s and phones got music only). If the mic
     stalls, the chunk is emitted without vocal after `MAX_VOCAL_WAIT_MS = 600`.
     `_build_phone_payload` sums music with the vocal at `pos + (L - M_phone)*
-    sr/1000` (zeros + `stats.mix_underruns` if still missing).
+    sr/1000` (zeros + `stats.mix_underruns` if still missing). `_emit_loop`
+    records `stats.phone_lead_ms = playout_ms - now` at emission (shown in the
+    admin status as `phone lead … ms`; healthy ≈ 230–255 ms — if it shrinks,
+    the vocal write is drifting again).
   - The old burst-tolerant FIFO (`_sec_buf` / `_sec_target`) is **gone** — do
     not reintroduce a FIFO between BlackHole and mic: the two devices' burst
     patterns differ and any fixed target either underruns or drops samples.
@@ -399,6 +412,7 @@ curl -s -X POST http://127.0.0.1:8080/api/volume -H 'Content-Type: application/j
 | Mic choppy / dropped in Mix | A FIFO between BlackHole bursts and the mic (removed) | Mic has its own ring (`mic_ring`) and delay `M`; music and vocal are summed per output, no FIFO |
 | Mic not heard on the Mac speaker in Mix | Fill-based playhead ran ahead of the mic write, or playhead primed against a stale anchor after the first-block resync | Wall-clock locked playhead + `_relock_pending` snap on re-anchor + wall-clock priming |
 | Phone mix loses the vocal after a few minutes | Chunks emitted at a fixed wall time while the mic runs on its own clock (vocal not yet written) | Monitor reads behind `_mic_written`; phone chunks emitted when `_phone_vocal_ready` (mic write position), not wall time |
+| Wi-Fi devices stutter / late chunks grow over minutes | Mic written 1:1 on its own clock → vocal drifts vs timeline → phone emission lead collapses | Resample mic onto the wall timeline (`_write_mic_locked`, ±0.5 % rate trim); watch `phone_lead_ms` stay ~250 ms; client buffers batch 50 ms (`BATCH_FRAMES = 2400`, v14) |
 | "Radio fx" on phones | effective gain > 1.0 into tanh limiter | all gains capped at 1.0; limiter bypassed (`curve = null`) |
 | "Muffled" Mac sound | linear interpolation resampling | 48-tap windowed-sinc `_read_resampled` |
 | Devices keep running old JS after reload | browser cache | `no-store` headers + `?v=N` |

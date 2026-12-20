@@ -207,6 +207,8 @@ class MicDelayTest(unittest.TestCase):
         eng._mic_written = 0
         eng._mic_realign = True
         eng._mon_pos = None
+        eng._mic_buf = None
+        eng._mic_tail = None
         eng.seq = 0
         eng.chunks = queue.Queue(maxsize=10)
         eng.source = "mix"
@@ -238,13 +240,34 @@ class MicDelayTest(unittest.TestCase):
     def test_mic_write_places_samples_on_timeline(self):
         eng = self.make()
         eng._reanchor_locked = lambda t: setattr(eng, "anchor_ms", t - eng.total_written / eng.sr * 1000.0)
-        eng.anchor_ms = 1000.0 - eng.total_written / eng.sr * 1000.0
+        eng.anchor_ms = 1000.0 - eng.total_written / eng.sr * 1000.0  # 900 ms: timeline pos = (t - 900) * 48
         block = np.full((480, 2), 0.25, dtype=np.float32)
-        eng._write_mic_locked(block, 1000.0)  # t == anchor + 100 ms -> timeline pos 4800
-        self.assertEqual(eng._mic_written, 4800 + 480)
-        np.testing.assert_allclose(eng.mic_ring[4800:5280], 0.25)
-        eng._write_mic_locked(block, 1010.0)
-        self.assertEqual(eng._mic_written, 4800 + 960)
+        eng._write_mic_locked(block, 1000.0)  # first block is held as context (one-block lookahead)
+        self.assertEqual(eng._mic_written, 0)
+        eng._write_mic_locked(block, 1010.0)  # writes block 1: timeline pos 4320..4799
+        self.assertEqual(eng._mic_written, 4800)
+        np.testing.assert_allclose(eng.mic_ring[4320:4800], 0.25, atol=1e-4)
+        eng._write_mic_locked(block, 1020.0)  # writes block 2: 4800..5279
+        self.assertEqual(eng._mic_written, 5280)
+        np.testing.assert_allclose(eng.mic_ring[4800:5280], 0.25, atol=1e-4)
+
+    def test_mic_write_follows_timeline_despite_clock_drift(self):
+        """Mic device clock 0.1 % slow: the resampled write position must stay on
+        the wall-clock timeline (so phone chunks keep their lead)."""
+        eng = self.make()
+        eng.anchor_ms = 1000.0  # timeline pos = (t - 1000) * 48
+        eng._mic_realign = True
+        block = np.full((480, 2), 0.25, dtype=np.float32)
+        n_blocks = 2000  # 20 s
+        for i in range(n_blocks):
+            # device delivers 480 frames every 10.01 ms (0.1 % slow)
+            t = 1000.0 + (i + 1) * 10.01
+            eng._write_mic_locked(block, t)
+        wall_end = (1000.0 + n_blocks * 10.01 - 1000.0) / 1000.0 * eng.sr  # = 960960
+        # written samples == timeline position (minus the held-back block and the
+        # small proportional-controller lag ~2 ms at this extreme 1000 ppm drift)
+        self.assertAlmostEqual(eng._mic_written, wall_end, delta=eng.block + 150)
+        self.assertLess(abs(eng._mic_pos - wall_end), eng.block + 150.0)
 
     def test_phone_chunk_adds_vocal_at_l_minus_m_phone(self):
         eng = self.make(delay_ms=700.0, mic_delay_ms=60.0)

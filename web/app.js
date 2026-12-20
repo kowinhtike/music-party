@@ -71,7 +71,7 @@ function sendStats() {
     state.ws.send(
       JSON.stringify({
         type: "stats",
-        ver: "v13",
+        ver: "v14",
         ctxState: state.ctx ? state.ctx.state : "none",
         sr: state.ctx ? state.ctx.sampleRate : 0,
         vis: document.hidden ? 1 : 0,
@@ -327,7 +327,7 @@ function ctxTimeForHost(hostMs) {
 }
 
 // ---- buffers fallback: batch ~100 ms of PCM into one AudioBufferSourceNode ---
-const BATCH_FRAMES = 4800;
+const BATCH_FRAMES = 2400;  // 50 ms: half the lead needed to complete a batch on jittery Wi-Fi
 
 function queueBuffer(pcm, frames, playoutHost, playAt) {
   const ctx = state.ctx;

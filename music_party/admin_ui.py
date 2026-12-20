@@ -26,6 +26,7 @@ def build_admin(engine: AudioEngine, hub: Hub, phone_url: str = "") -> gr.Blocks
             mix_line = (
                 f"**Mix (karaoke)** · {s['input']} + 🎤 {s.get('mic_input', '')}"
                 f"  ·  mic underruns {s.get('mix_underruns', 0)}"
+                f"  ·  phone lead {s.get('phone_lead_ms', 0):.0f} ms"
             )
         mic_delay_line = ""
         if s.get("mic_input"):
