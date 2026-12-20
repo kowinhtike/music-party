@@ -234,19 +234,26 @@ Client → server (text JSON):
   neighbouring blocks and roughens the voice). The music ring is untouched by
   the mic; both outputs read the vocal from `mic_ring` at different offsets:
   - **Mac monitor**: `M_monitor = min(L, max(M, mac_latency_ms + 30))`
-    (`MONITOR_MARGIN_MS = 30`); `_output_cb` adds
-    `_read_resampled(playhead + (L - M_monitor)*sr/1000, ring=mic_ring,
-    valid_to=_mic_written)` (samples at/after `_mic_written` masked to zero).
-    With default settings: M 60 → monitor 64.4 ms (mac latency 34.4 + 30).
-    Measured mic-to-speaker path is stable (margin 13–47 ms behind the mic
-    write, 0 dropouts, vocal read RMS equals the injected tone exactly).
+    (`MONITOR_MARGIN_MS = 30`; default M 60 → 64.4 ms). `_output_cb` reads the
+    vocal at `_mon_pos`, a position locked **behind the mic write**, not relative
+    to the music playhead: `target = _mic_written - M_monitor*sr/1000`,
+    `_mon_pos += frames*(1+corr_m)` with `corr_m = clamp((target-_mon_pos)/sr,
+    ±MONITOR_DRIFT_MAX 0.003)` (sinc-interpolated, no clicks). `_mon_pos` is
+    re-seeded (`None`) on `_mic_realign` / `_start_input`. Because it follows the
+    mic clock, the monitoring latency is constant (measured −62…−52 ms behind
+    the write for 20 s, vocal read RMS exactly equals the injected tone) and the
+    voice can never be lost to mic-vs-music clock drift (mic, BlackHole and the
+    speakers are separate device clocks, ~hundreds of ppm apart).
   - **Phones**: `M_phone = min(L, max(M, PHONE_MIC_MIN_MS = 280))`. `_push`
-    queues `(emit_at, seq, playout_ms, pos, block)` in `_pending` with
-    `emit_at = capture_ms + (L - M_phone) + PHONE_MIC_MARGIN_MS (30)`;
-    `_emit_loop` (thread, condition var `_emit_cv`) emits when due and
-    `_build_phone_payload` sums the music block with the vocal at
-    `pos + (L - M_phone)*sr/1000` (zeros + `stats.mix_underruns` if not yet
-    captured). Phones therefore stay aligned and get ≥ 250 ms transmission lead.
+    queues `(emit_at, seq, playout_ms, pos, block)` in `_pending` (`emit_at =
+    capture_ms + (L - M_phone) + PHONE_MIC_MARGIN_MS 30`); `_emit_loop` emits a
+    chunk when `_phone_vocal_ready(pos, frames)` (`pos + (L - M_phone)*sr/1000 +
+    frames <= _mic_written`) — i.e. by vocal **availability**, not wall time
+    (a fixed wall-time emit underran every chunk after a few minutes of clock
+    drift: `mix_underruns` climbed 100/s and phones got music only). If the mic
+    stalls, the chunk is emitted without vocal after `MAX_VOCAL_WAIT_MS = 600`.
+    `_build_phone_payload` sums music with the vocal at `pos + (L - M_phone)*
+    sr/1000` (zeros + `stats.mix_underruns` if still missing).
   - The old burst-tolerant FIFO (`_sec_buf` / `_sec_target`) is **gone** — do
     not reintroduce a FIFO between BlackHole and mic: the two devices' burst
     patterns differ and any fixed target either underruns or drops samples.
@@ -390,7 +397,8 @@ curl -s -X POST http://127.0.0.1:8080/api/volume -H 'Content-Type: application/j
 | Cascade of late batches after a stall | time-based early flush | flush only on full batch or real gap; `maybeFlush` after startAt+0.2 |
 | Batch boundary click | step between buffers | 1 ms fade only at non-contiguous starts / broken ends (`flushBatch`) |
 | Mic choppy / dropped in Mix | A FIFO between BlackHole bursts and the mic (removed) | Mic has its own ring (`mic_ring`) and delay `M`; music and vocal are summed per output, no FIFO |
-| Mic not heard on the Mac speaker in Mix | Fill-based playhead ran ahead of the mic write, or playhead primed against a stale anchor after the first-block resync | Wall-clock locked playhead + `_relock_pending` snap on re-anchor + wall-clock priming; monitor margin `mac_latency + 30 ms` |
+| Mic not heard on the Mac speaker in Mix | Fill-based playhead ran ahead of the mic write, or playhead primed against a stale anchor after the first-block resync | Wall-clock locked playhead + `_relock_pending` snap on re-anchor + wall-clock priming |
+| Phone mix loses the vocal after a few minutes | Chunks emitted at a fixed wall time while the mic runs on its own clock (vocal not yet written) | Monitor reads behind `_mic_written`; phone chunks emitted when `_phone_vocal_ready` (mic write position), not wall time |
 | "Radio fx" on phones | effective gain > 1.0 into tanh limiter | all gains capped at 1.0; limiter bypassed (`curve = null`) |
 | "Muffled" Mac sound | linear interpolation resampling | 48-tap windowed-sinc `_read_resampled` |
 | Devices keep running old JS after reload | browser cache | `no-store` headers + `?v=N` |

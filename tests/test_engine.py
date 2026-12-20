@@ -206,6 +206,7 @@ class MicDelayTest(unittest.TestCase):
         eng._mic_pos = 0.0
         eng._mic_written = 0
         eng._mic_realign = True
+        eng._mon_pos = None
         eng.seq = 0
         eng.chunks = queue.Queue(maxsize=10)
         eng.source = "mix"
@@ -292,6 +293,41 @@ class MicDelayTest(unittest.TestCase):
         eng._output_cb(out, 480, None, None)
         np.testing.assert_allclose(out, 0.1, atol=1e-6)
         self.assertEqual(eng.stats.mix_underruns, 0)
+
+    def test_monitor_follows_mic_write_position_not_music_timeline(self):
+        """Monitor vocal is read a fixed distance M_monitor behind _mic_written,
+        independent of the music playhead / clock drift."""
+        eng = self.make(delay_ms=700.0, mic_delay_ms=60.0)
+        eng.total_written = 4800
+        eng.ring[:] = 0.0
+        eng.mic_ring[:] = 0.0
+        # vocal ramp written by the mic: sample index i has value i / 1e6
+        eng.mic_ring[:] = (np.arange(eng.size, dtype=np.float32) / 1e6)[:, None]
+        margin = int(round(eng._monitor_mic_delay_ms() / 1000.0 * eng.sr))
+        eng._mic_written = 48000
+        eng._mon_pos = None
+        out = np.zeros((480, 2), dtype=np.float32)
+        eng._output_cb(out, 480, None, None)
+        first = (eng._mic_written - margin) / 1e6
+        np.testing.assert_allclose(out[:, 0], np.arange(480) / 1e6 + first, atol=1e-4)
+        # mic stalls (no new blocks) while output keeps running: the reader keeps
+        # advancing and, once it reaches the write position, the not-yet-written
+        # samples are masked to zero (no stale audio is replayed).
+        for _ in range(8):
+            eng.total_written += 480
+            eng._output_cb(out, 480, None, None)
+        self.assertEqual(float(np.max(np.abs(out))), 0.0)
+
+    def test_phone_vocal_ready_uses_mic_written(self):
+        eng = self.make(delay_ms=700.0, mic_delay_ms=60.0)
+        shift = int(round((700.0 - 280.0) / 1000.0 * 48000))  # 20160
+        eng._mic_written = 5000 + shift + 480 - 1
+        self.assertFalse(eng._phone_vocal_ready(5000, 480))
+        eng._mic_written = 5000 + shift + 480
+        self.assertTrue(eng._phone_vocal_ready(5000, 480))
+        eng._mic_active = False
+        eng._mic_written = 0
+        self.assertTrue(eng._phone_vocal_ready(5000, 480))
 
     def test_resync_snaps_playhead_to_wall_clock(self):
         """After the capture timeline is re-pinned (first BlackHole block arrives

@@ -18,11 +18,14 @@ Karaoke ("mix" / "mic" sources): the microphone has its **own** delay M
 
 * Mac monitor: the voice is heard ``M_monitor = max(M, mac_latency + 30 ms)``
   after it was sung — near real-time, so the singer hears themselves while
-  singing along to the (delayed) music.
+  singing along to the (delayed) music. The monitor reads ``mic_ring`` at a
+  fixed distance behind the microphone *write* position (following the mic
+  clock with a tiny sinc-interpolated rate trim), so the latency stays
+  constant and the voice can never be lost to clock drift.
 * Phones: the voice is placed in the stream so it stays aligned with the music
   they play, which needs at least ``PHONE_MIC_MIN_MS`` of transmission lead:
-  ``M_phone = max(M, 280 ms)``. Chunks are therefore emitted ``L - M_phone``
-  ms after capture, once the matching vocal samples exist.
+  ``M_phone = max(M, 280 ms)``. Chunks are therefore emitted once the matching
+  vocal samples exist (``_phone_vocal_ready``), not at a fixed wall time.
 * Both read the same ``mic_ring`` (vocal indexed by timeline position) at
   different offsets, so one microphone feeds both mixes without a FIFO.
 
@@ -54,6 +57,8 @@ SINC_HALF = 24  # half-width of the windowed-sinc resampler (48 taps) used for c
 PHONE_MIC_MIN_MS = 280.0  # phones need at least this much vocal lead (minus 30 ms margin -> 250 ms effective)
 PHONE_MIC_MARGIN_MS = 30.0  # extra wait before emitting a chunk so the vocal samples are in mic_ring
 MONITOR_MARGIN_MS = 30.0  # monitor vocal must be captured before the output callback reads it
+MONITOR_DRIFT_MAX = 0.003  # max rate trim (±0.3 %) of the monitor vocal reader (follows the mic clock)
+MAX_VOCAL_WAIT_MS = 600.0  # emit a phone chunk without vocal if the mic has not delivered it by then
 
 
 def soft_limit(x: np.ndarray, knee: float = SOFT_KNEE) -> np.ndarray:
@@ -182,6 +187,7 @@ class AudioEngine:
         self._mic_pos = 0.0       # fractional timeline sample of the next vocal write
         self._mic_written = 0     # exclusive upper bound of valid vocal samples
         self._mic_realign = True  # re-pin _mic_pos to wall clock on the next mic block
+        self._mon_pos: float | None = None  # monitor vocal read position (locked to the mic write)
         # --- delayed chunk emission (phones need L - M_phone ms for the vocal) --
         self._emit_cv = threading.Condition()
         self._pending: deque[tuple[float, int, float, int, np.ndarray]] = deque()
@@ -307,21 +313,35 @@ class AudioEngine:
         self._put_chunk(self._pack(seq, playout_ms, indata))
 
     def _emit_loop(self) -> None:
-        """Emit phone chunks once the vocal that belongs to them is available."""
+        """Emit phone chunks once the vocal that belongs to them is available.
+
+        Availability is checked against ``_mic_written`` (microphone sample
+        clock), NOT against wall time: the mic, BlackHole and the Mac speakers
+        run on different device clocks (tens–hundreds of ppm apart), so a fixed
+        wall-clock emit time eventually fires before the vocal is captured and
+        the phone mix would silently lose the voice. Waiting for the samples
+        keeps the vocal complete; the phone lead (~250 ms) barely changes."""
         while not self._emit_stop.is_set():
             with self._emit_cv:
                 while not self._pending and not self._emit_stop.is_set():
                     self._emit_cv.wait(0.1)
                 if self._emit_stop.is_set():
                     return
-                now = now_ms()
-                due = self._pending[0][0]
-                if due > now:
-                    self._emit_cv.wait(min(0.05, (due - now) / 1000.0))
-                    continue
-                _emit_at, seq, playout_ms, pos, block = self._pending.popleft()
+                emit_at, seq, playout_ms, pos, block = self._pending[0]
+                if not self._phone_vocal_ready(pos, len(block)):
+                    if now_ms() - emit_at < MAX_VOCAL_WAIT_MS:
+                        self._emit_cv.wait(0.005)  # mic write wakes us within a block
+                        continue
+                self._pending.popleft()
             payload = self._build_phone_payload(seq, playout_ms, pos, block)
             self._put_chunk(payload)
+
+    def _phone_vocal_ready(self, pos: int, frames: int) -> bool:
+        """True when the vocal for the phone chunk at ``pos`` is in ``mic_ring``."""
+        if not self._mic_active:
+            return True
+        shift = int(round((self.delay_ms - self._phone_mic_delay_ms()) / 1000.0 * self.sr))
+        return pos + shift + frames <= self._mic_written
 
     def _mic_ring_seg(self, start: int, length: int) -> np.ndarray:
         idx = (start + np.arange(length, dtype=np.int64)) % self.size
@@ -440,6 +460,7 @@ class AudioEngine:
         if self._mic_realign:
             self._mic_pos = (t - self.anchor_ms) / 1000.0 * self.sr
             self._mic_realign = False
+            self._mon_pos = None  # re-seed the monitor reader behind the new write position
         frames = len(block)
         q = int(round(self._mic_pos))
         start = q % self.size
@@ -564,11 +585,22 @@ class AudioEngine:
             pos = playhead + self._ar
             out = self._read_resampled(pos)
             if self._mic_active:
-                # Vocal heard M_monitor after it was sung: the vocal for playout
-                # position p was captured (L - M_monitor) ms after the music at p.
+                # Monitor vocal: read from mic_ring a fixed distance M_monitor
+                # behind the microphone WRITE position (not relative to the music
+                # playhead). The read position follows the mic clock with a tiny
+                # rate trim (sinc-interpolated, so no clicks), which makes the
+                # monitoring latency constant (M_monitor + device latency) even
+                # though mic and music run on different device clocks — the voice
+                # can never be masked by drift, and it is heard in real time.
                 m = self._monitor_mic_delay_ms()
-                q = pos + (self.delay_ms - m) / 1000.0 * self.sr
-                vocal = self._read_resampled(q, ring=self.mic_ring, valid_to=self._mic_written)
+                target = self._mic_written - m / 1000.0 * self.sr
+                if self._mon_pos is None:
+                    self._mon_pos = target
+                err_m = target - self._mon_pos
+                corr_m = max(-MONITOR_DRIFT_MAX, min(MONITOR_DRIFT_MAX, err_m / self.sr))
+                vpos = self._mon_pos + self._ar
+                vocal = self._read_resampled(vpos, ring=self.mic_ring, valid_to=self._mic_written)
+                self._mon_pos += frames * (1.0 + corr_m)
                 out = out + vocal
                 if float(np.max(np.abs(out))) > 1.0:
                     out = soft_limit(out, SOFT_KNEE)
@@ -655,6 +687,7 @@ class AudioEngine:
             self._mic_written = 0
             self._mic_pos = 0.0
             self._mic_realign = True
+            self._mon_pos = None
             self.mic_ring.fill(0.0)
             self._reanchor_locked(now_ms())
         with self._emit_cv:
