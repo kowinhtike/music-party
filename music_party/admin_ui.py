@@ -33,6 +33,8 @@ def build_admin(engine: AudioEngine, hub: Hub, phone_url: str = "") -> gr.Blocks
                 f"**Mic delay M** · {s['mic_delay_ms']:.0f} ms  →  Mac monitor "
                 f"{s['mic_monitor_delay_ms']:.0f} ms · phones {s['mic_phone_delay_ms']:.0f} ms"
             )
+        else:
+            mic_delay_line = "**Microphone** · off (source is not Mic / Mix — no mic audio is captured)"
         fx = s.get("mic_fx", {})
         fx_active = (
             abs(fx.get("gain", 1.0) - 1.0) > 1e-6
@@ -146,11 +148,27 @@ def build_admin(engine: AudioEngine, hub: Hub, phone_url: str = "") -> gr.Blocks
                 return " · ".join(bits)
         return f"📱 **{ip}**"
 
+    def _inp_value():
+        if engine.source == "tone":
+            return None
+        return engine.mic_name if engine.source == "mix" else engine.input_name
+
+    # Every refresh pushes the engine's real source/input into the radio and the
+    # dropdown, so a page can never display "blackhole" while the engine is
+    # actually running "mix" (or stay stale after another tab/API switched it).
+    # The handlers below ignore no-op events, so a programmatic update that
+    # happens to fire change() never restarts the audio streams.
     def refresh():
         ips = current_ips()
         if ips != last_ips:
             last_ips[:] = ips
-        return status_md(), clients_md(), list(last_ips)
+        return (
+            status_md(),
+            clients_md(),
+            list(last_ips),
+            gr.update(value=engine.source),
+            gr.update(value=_inp_value(), interactive=engine.source != "tone"),
+        )
 
     # ------------------------------------------------------------------ handlers
     AUTO_MARGIN_MS = 250.0  # headroom kept below the earliest playout on every device
@@ -226,6 +244,8 @@ def build_admin(engine: AudioEngine, hub: Hub, phone_url: str = "") -> gr.Blocks
         return status_md()
 
     def on_source(src: str):
+        if src == engine.source:
+            return status_md(), gr.update()  # no-op (e.g. refresh pushed the same value)
         try:
             engine.set_source(src)
         except Exception as exc:
@@ -239,6 +259,9 @@ def build_admin(engine: AudioEngine, hub: Hub, phone_url: str = "") -> gr.Blocks
     def on_input(name: str | None) -> str:
         if not name or engine.source == "tone":
             return status_md()
+        current = engine.mic_name if engine.source == "mix" else engine.input_name
+        if name == current:
+            return status_md()  # no-op: do not restart the streams
         try:
             engine.set_source(engine.source, name)
         except Exception as exc:
@@ -294,7 +317,7 @@ def build_admin(engine: AudioEngine, hub: Hub, phone_url: str = "") -> gr.Blocks
                     value=float(engine.mic_delay_ms),
                     step=5,
                     label="Mic delay M (ms) — vocal latency (Mix / Mic)",
-                    info="Mac speaker hears the voice M ms after it is sung (min ≈ output latency + 20 ms). "
+                    info="Mac speaker hears the voice M ms after it is sung (min ≈ output latency + 30 ms). "
                     "Phones always get ≥ 250 ms so the vocal stays aligned with the music they play.",
                 )
                 gr.Markdown("### Speaker playback")
@@ -415,8 +438,8 @@ def build_admin(engine: AudioEngine, hub: Hub, phone_url: str = "") -> gr.Blocks
         fx_bass_btn.click(lambda: on_fx_preset("bass"), outputs=fx_outputs)
 
         timer = gr.Timer(1.0)
-        timer.tick(refresh, outputs=[status, clients, dev_state])
-        demo.load(refresh, outputs=[status, clients, dev_state])
+        timer.tick(refresh, outputs=[status, clients, dev_state, src, inp])
+        demo.load(refresh, outputs=[status, clients, dev_state, src, inp])
 
         delay.release(on_delay, inputs=delay, outputs=status)
         mic_delay.release(on_mic_delay, inputs=mic_delay, outputs=status)
