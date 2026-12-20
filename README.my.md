@@ -19,6 +19,7 @@ AGENTS.md            AI agent / developer အတွက် အသေးစိတ�
 music_party/
   __main__.py        CLI entry point (python -m music_party)
   audio_engine.py    capture → ring buffer → delayed speaker output + broadcast chunks
+  _sd.py             sounddevice ကို lazy import (PortAudio ကို လိုတဲ့အချိန်မှ initialize)
   devices.py         CoreAudio device discovery
   admin_ui.py        Gradio control panel (mounted at /admin)
   server.py          FastAPI: static page, /ws (clock sync + audio), /api/status, /api/volume
@@ -28,7 +29,7 @@ web/
   worklet.js         AudioWorklet player (plays chunks at exact AudioContext time)
 tests/               unit tests (python -m unittest discover -s tests)
 data/
-  volumes.json       device volume trims + master volume (auto-created, git-ignored)
+  volumes.json       device volume trims + master + Mac trim (auto-created, git-ignored)
 start.sh             launcher (blackhole, delay 700 ms, port 8080)
 requirements.txt
 LICENSE              MIT
@@ -39,6 +40,7 @@ LICENSE              MIT
 ## Setup
 
 ```bash
+git clone https://github.com/kowinhtike/music-party.git
 cd music-party
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
@@ -74,7 +76,7 @@ Mac ပေါ်က control panel က `http://127.0.0.1:8080/admin` (Gradio)။
 
 | control | လုပ်ဆောင်ချက် |
 |---|---|
-| **Global delay L (ms)** slider | 0–1500ms၊ လက်လွှတ်လိုက်တာနဲ့ Mac speaker နဲ့ ဖုန်းအားလုံး `t + L` ပြောင်းသွားတယ် |
+| **Global delay L (ms)** slider | 100–1500 ms (အနည်းဆုံး 100 ms)၊ လက်လွှတ်လိုက်တာနဲ့ Mac speaker နဲ့ ဖုန်းအားလုံး `t + L` ပြောင်းသွားတယ် |
 | **Auto-tune L** button | device တွေဆီက lead (2s window အတွင်း အနည်းဆုံး lead) ကိုကြည့်ပြီး L ကို အလိုလိုချိန်တယ် — အနည်းဆုံး lead ရှိတဲ့ device ကို 250ms headroom ရအောင် L ရွှေ့တယ် |
 | **Master volume (%)** | device အားလုံးကို (Mac speaker အပါအဝင်) တစ်ပြိုင်နက် အချိုးကျ ချိန် (trim × master) — device တစ်ခုစီရဲ့ balance မပျက် |
 | **Device volume — one slider per device** | Mac speaker + ချိတ်ထားတဲ့ device တိုင်းအတွက် slider (0–100%)၊ ဆွဲတာနဲ့ ချက်ချင်းရောက်၊ တန်ဖိုးတွေ `data/volumes.json` မှာ သိမ်း |
@@ -85,7 +87,7 @@ Mac ပေါ်က control panel က `http://127.0.0.1:8080/admin` (Gradio)။
 | **Audio source** | `blackhole` (system audio — BlackHole) / `tone` (test tone) ပြောင်း |
 | Status | delay, Mac path delay, buffer fill, xruns, chunks, connected phones, master volume — ၁ စက္ကန့်တစ်ခါ refresh |
 
-**မူရင်းအသံအတိုင်း (bit-transparent) ဖွင့်တဲ့ပုံစံ:** အသံကို float32 အတိုင်း (16-bit ပြောင်းလဲမှုမရှိဘဲ) ပို့တယ်၊ phone မှာ gain = 1.0၊ limiter ကို ပိတ်ထားတယ် (WaveShaper curve = null)၊ ဆက်တိုက် batch တွေကို fade မပါဘဲ ဆက်စေတယ်။ Mac speaker ဘက်လည်း sample တစ်ခုချင်းစီကို ပြောင်းလဲမှုမရှိဘဲ (interpolation/filter မရှိဘဲ) ဖွင့်တယ်။ ဒါကြောင့် ကြားရတဲ့အသံက မူရင်းသီချင်းနဲ့ တူတယ်။
+**မူရင်းအသံအတိုင်း (bit-transparent) ဖွင့်တဲ့ပုံစံ:** အသံကို float32 အတိုင်း (16-bit ပြောင်းလဲမှုမရှိဘဲ) ပို့တယ်၊ phone မှာ gain = 1.0၊ limiter ကို ပိတ်ထားတယ် (WaveShaper curve = null)၊ ဆက်တိုက် batch တွေကို fade မပါဘဲ ဆက်စေတယ်။ Mac speaker ဘက်လည်း 48-tap windowed-sinc resampler နဲ့ မူရင်းအတိုင်း ဖွင့်တယ် (sample index အပြည့်အချိန်မှာ bit-exact၊ EQ/tone ပြောင်းလဲမှု မရှိ)။ ဒါကြောင့် ကြားရတဲ့အသံက မူရင်းသီချင်းနဲ့ တူတယ်။
 
 **Volume:** အားလုံး **အများဆုံး 100%** သာ ဖြစ်တယ် (trim, master, Mac gain အားလုံး 0–100%) — 100% ကျော် တင်လို့မရအောင် ကန့်သတ်ထားတယ်၊ ကျော်ရင် အသံ စုတ်ပြဲပြီး "radio fx" လို ဖြစ်လို့ပါ။ 100% အောက် (ဥပမာ 70%) ဆိုတာ မူရင်းအသံကို အေးဆေးချလိုက်တာပဲ (သံစဉ် မပြောင်းဘူး)။ device ကို ပိုကျယ်ချင်ရင် စက်ရဲ့ hardware volume ခလုတ်နဲ့ တင်ပါ။
 
@@ -110,7 +112,7 @@ Gradio UI မလိုရင် `--no-admin` ထည့်ပြီး ပိတ�
 1. **Capture** — BlackHole ကို input အနေနဲ့ ဖွင့်ပြီး 48kHz stereo block တွေ ဖတ်တယ်။ block တစ်ခုချင်းစီကို host monotonic time နဲ့ stamp လုပ်တယ်။
 2. **Ring buffer** — 20 စက္ကန့်စာ buffer၊ absolute sample index နဲ့ ရေးတယ်။
 3. **Mac speaker** — output callback က wall clock နဲ့ ချိန်ထားတဲ့ playhead (`(now − anchor) − target_fill`, `target_fill = L − mac output latency`) နေရာကနေ ဖတ်တယ်။ Controller က ကျန်တဲ့ clock drift လေးကိုပဲ ညှိတာမို့ speaker က `t + L` မှာ တိတိကျကျထွက်တယ်။
-4. **Browsers** — chunk တစ်ခုစီမှာ `seq`, `frames`, `playout_ms` header ပါတယ်။ Client က WS ping/pong (NTP-style, min-RTT filter) နဲ့ host clock ↔ `performance.now()` offset ကို ရှာပြီး `getOutputTimestamp()` နဲ့ AudioContext time ကို တွက်တယ်။ AudioWorklet (https/localhost) က `playAt` အချိန်တိတိမှာ ဖွင့်တယ်။ http LAN မှာ worklet မရလို့ 100ms batch တွေကို `AudioBufferSourceNode` နဲ့ ဖွင့်တယ်။
+4. **Browsers** — chunk တစ်ခုစီမှာ `seq`, `frames`, `playout_ms` header ပါတယ်။ Client က WS ping/pong (NTP-style, min-RTT filter) နဲ့ host clock ↔ `performance.now()` offset ကို ရှာပြီး `getOutputTimestamp()` နဲ့ AudioContext time ကို တွက်တယ်။ AudioWorklet (https/localhost) က `playAt` အချိန်တိတိမှာ ဖွင့်တယ်။ http LAN မှာ worklet မရလို့ 50ms batch တွေကို `AudioBufferSourceNode` နဲ့ ဖွင့်တယ်။
 5. **Calibration** — browser ရဲ့ `outputLatency` က Android မှာ မတိကျတတ်လို့ UI ထဲက **Sync offset** slider (±100ms) နဲ့ device တစ်လုံးချင်း ညှိလို့ရတယ်။
 
 ## သတိထားရမယ်
@@ -119,7 +121,7 @@ Gradio UI မလိုရင် `--no-admin` ထည့်ပြီး ပိတ�
 - **Mac က အသံမထွက်ရင်** → System output က BlackHole ဖြစ်နေရမယ်၊ mute မဖြစ်ရ။ Speaker device ကို `--output` နဲ့ သတ်မှတ်နိုင်တယ်။
 - **ဖုန်းက page မဖွင့်နိုင်ရင်** → တူညီတဲ့ Wi-Fi လား၊ macOS firewall က incoming connection ခွင့်ပြုထားလား စစ်ပါ။
 - **ဖုန်း join လုပ်ပေမဲ့ အသံမထွက်ရင်** → page က hint၊ device media volume၊ `/admin` က `ctx` column ကို စစ်ပါ။ JS အသစ်ရအောင် page ကို reload လုပ်ပါ။
-- **ကြာလာရင် Mac နောက်ကျလာရင်** → BlackHole နဲ့ speaker clock ကွဲတာ။ Aggregate Device (BlackHole + speaker) ဒါမှမဟုတ် `soxr` adaptive resampling ကို နောက်အဆင့်မှာ ထည့်ရမယ်။
+- **ကြာလာရင် Mac နောက်ကျလာရင်** → wall-clock locked playhead နဲ့ 48-tap sinc controller က clock drift ကို အလိုလိုညှိထားတယ်။ device တစ်လုံးချင်း ကွာနေရင် ဖုန်းပေါ်က **Sync offset** slider (±100 ms) နဲ့ ညှိပါ။
 - **ဖုန်း screen ပိတ်ရင်** → OEM ပေါ်မူတည်ပြီး ရပ်တတ်တယ်။ Tab ကို ဖွင့်ထားပြီး screen on ထားပါ။
 
 ## ဖွံ့ဖြိုးရေး / စမ်းသပ်မှု

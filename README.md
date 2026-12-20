@@ -27,8 +27,9 @@ System audio ──▶ BlackHole 2ch ──▶ 48 kHz ring buffer ──▶ +L m
   - Mac speaker on/off, volume, output device, audio source (`blackhole` / `tone`)
   - live telemetry per device: audio-context state, played/late chunks, lead, RTT, mode
 - **Bit-transparent audio path** — the source is carried as raw float32 with no gain, no limiter
-  and no resampling on the phone, and whole-sample, unfiltered reads on the Mac speaker, so what
-  you hear is the original track, not a processed copy. All gains are capped at 100 %.
+  and no resampling on the phone; the Mac speaker reads it through a 48-tap windowed-sinc
+  resampler that is bit-exact at integer positions (no EQ, no tone shaping), so what you hear is
+  the original track, not a processed copy. All gains are capped at 100 %.
 - **Any input works** — BlackHole, a stereo interface, or a mono input device: mono inputs are duplicated to stereo automatically.
 - **Simple HTTP API** for scripting (`GET /api/status`, `POST /api/volume`).
 - Single Python process, vanilla JS frontend, no build step.
@@ -42,7 +43,7 @@ System audio ──▶ BlackHole 2ch ──▶ 48 kHz ring buffer ──▶ +L m
 ## Install
 
 ```bash
-git clone <your-fork-url> music-party
+git clone https://github.com/kowinhtike/music-party.git
 cd music-party
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
@@ -100,7 +101,7 @@ the screen on. Use **Sync offset** (±100 ms) if a particular device is consiste
 
 | Control | What it does |
 |---|---|
-| **Global delay L (ms)** | 0–1500 ms; speaker and phones all move to `t + L` |
+| **Global delay L (ms)** | 100–1500 ms (minimum 100 ms); speaker and phones all move to `t + L` |
 | **Auto-tune L** | picks `L` from the minimum playout lead each device reports over 2 s windows (250 ms headroom kept for the tightest device) |
 | **Master volume (%)** | scales every device together, Mac speaker included — per-device balance is preserved |
 | **Device volume — one slider per device** | Mac speaker + one slider per connected device (0–100 %), applied live, saved to `data/volumes.json` |
@@ -135,7 +136,7 @@ curl -X POST http://127.0.0.1:8080/api/volume -H 'Content-Type: application/json
 4. **Playback** — the browser measures its clock offset with ping/pong (min-RTT filter), maps
    `playout_ms` through one stable affine host→AudioContext mapping and schedules the chunk.
    On HTTPS/localhost an `AudioWorklet` plays samples at the exact render time; on plain HTTP LAN
-   the client batches 100 ms into `AudioBufferSourceNode`s; contiguous batches are butt-joined
+   the client batches 50 ms into `AudioBufferSourceNode`s; contiguous batches are butt-joined
    without fades (fades only at real discontinuities).
 5. **Output** — device gain = local slider × server-sent effective value (`trim × master`, or 0
    when muted), capped at 100 %. At unity gain the chain is untouched; the WaveShaper limiter

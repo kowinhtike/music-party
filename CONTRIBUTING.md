@@ -6,7 +6,7 @@ a vanilla JS frontend and no build step.
 ## Getting set up
 
 ```bash
-git clone <your-fork-url> music-party
+git clone https://github.com/kowinhtike/music-party.git
 cd music-party
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
