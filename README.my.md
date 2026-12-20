@@ -6,6 +6,14 @@ Same Wi-Fi ပေါ်က Mac နဲ့ Android/iPhone တွေက သီခ�
 
 **အနှစ်ချုပ်:** System sound → BlackHole 2ch → timestamped ring buffer → delay `L` → Mac speaker နဲ့ browser client အားလုံး `t + L` မှာ တူညီစွာ ထုတ်တယ်။ Mac speaker ကိုပါ delay ချထားတာကြောင့် device အားလုံးရဲ့ relative offset က ~0 ဖြစ်တယ်။
 
+## အဓိက လုပ်ဆောင်ချက်များ
+
+- **Sync playback** — Mac speaker နဲ့ ဖုန်း/tablet အားလုံး `t + L` မှာ တစ်ပြိုင်နက် ထွက် (delay L ကို 100–1500 ms ချိန်၊ Auto-tune L ပါ)
+- **Bit-transparent အသံ** — float32 အတိုင်း ပို့၊ phone မှာ gain 1.0 / limiter ပိတ်၊ Mac ဘက်လည်း windowed-sinc နဲ့ မူရင်းအတိုင်း ဖွင့် — မူရင်းသီချင်းနဲ့ တူတယ်
+- **Karaoke Mix** — BlackHole (system audio) နဲ့ microphone ကို **တစ်ပြိုင်နက်** ဖမ်းပြီး ပေါင်းထည့် (သီချင်းဆိုထည့်လို့ရ)
+- **Microphone FX (sound-card style)** — Mic volume, Bass, Treble, Echo level/delay/repeat + preset များ
+- **Device volume list** — Mac speaker + device တစ်ခုချင်းစီအတွက် slider (0–100%), Master volume, Mute all, Solo/Mute
+
 ## ဖွဲ့စည်းပုံ
 
 ```
@@ -71,16 +79,19 @@ Mac ပေါ်က control panel က `http://127.0.0.1:8080/admin` (Gradio)။
 | **Global delay L (ms)** slider | 0–1500ms၊ လက်လွှတ်လိုက်တာနဲ့ Mac speaker နဲ့ ဖုန်းအားလုံး `t + L` ပြောင်းသွားတယ် |
 | **Auto-tune L** button | device တွေဆီက lead (2s window အတွင်း အနည်းဆုံး lead) ကိုကြည့်ပြီး L ကို အလိုလိုချိန်တယ် — အနည်းဆုံး lead ရှိတဲ့ device ကို 250ms headroom ရအောင် L ရွှေ့တယ် |
 | **Master volume (%)** | device အားလုံးကို တစ်ပြိုင်နက် အချိုးကျ ချိန် (trim × master) — device တစ်ခုစီရဲ့ balance မပျက် |
-| **Device volume — one slider per device** | Mac speaker + ချိတ်ထားတဲ့ device တိုင်းအတွက် slider (0–200%)၊ ဆွဲတာနဲ့ ချက်ချင်းရောက်၊ တန်ဖိုးတွေ `data/volumes.json` မှာ သိမ်း |
+| **Device volume — one slider per device** | Mac speaker + ချိတ်ထားတဲ့ device တိုင်းအတွက် slider (0–100%)၊ ဆွဲတာနဲ့ ချက်ချင်းရောက်၊ တန်ဖိုးတွေ `data/volumes.json` မှာ သိမ်း |
 | **Mute all / Unmute all** | device အားလုံး တိတ်/ပြန်လွှတ် (trim မပျက်) |
 | **Solo / Mute** (row တစ်ခုစီ) | အဲဒီ device တစ်ခုကိုပဲ သီးသန့်ထွက်စေ / တိတ်စေ |
 | **Play captured audio on the Mac speaker** | BlackHole ကနေ ဖမ်းထားတဲ့ အသံကို speaker ထဲ ထုတ်/တိတ် (mute) |
 | **Output device** | speaker device ပြောင်း (stream ပြန်ဖွင့်တယ်) |
-| **Audio source** | `blackhole` / `mic` / `tone` ပြောင်း |
+| **Audio source** | `blackhole` (system audio) / `mic` (mic တစ်ခုတည်း) / **`mix` (BlackHole + mic တစ်ပြိုင်နက် — karaoke 🎤)** / `tone` ပြောင်း |
+| **Microphone FX** | mic အတွက် sound-card style — Mic volume (0–200%), Bass (±12 dB), Treble (±12 dB), Echo level / Echo delay (60–400 ms) / Echo repeat (0–80%) slider ၆ ခု + preset ခလုတ်များ (Flat, Karaoke echo, Deep echo, Bass boost) |
 | **Input device** | BlackHole မဟုတ်တဲ့ input ရွေးချယ် — mono microphone (external USB mic, built-in mic) တွေလည်း ပါတယ်၊ stereo ဖြစ်အောင် အလိုလို ပွားပေးတယ် (status မှာ `mono → stereo`) |
 | Status | delay, Mac path delay, buffer fill, xruns, chunks, connected phones, master volume — ၁ စက္ကန့်တစ်ခါ refresh |
 
-**Soft limiter (safety net):** effective gain 100% နဲ့အောက်ဆိုရင် phone က မူရင်းအသံအတိုင်း ပြောင်းလဲမှုမရှိဘဲ ဖွင့်တယ် (WaveShaper ကို ပိတ်ထားတယ်)။ 100% ကျော် (200% အထိ) တင်မှသာ 0.95 အထက် peak တွေကို tanh knee နဲ့ ±1.0 ဆီ ကန့်သတ်တယ်။ 130–200% လောက် တင်ထားရင် အသံက ကျယ်တာထက် ပိုပြီး စုတ်ပြဲ/ဖိထားသလို "radio fx" လို ဖြစ်တတ်တယ် — မူရင်းအသံလိုလိုချင်ရင် device တစ်ခုချင်းစီရဲ့ trim × master ကို 100% အောက်ထားပြီး စက်ရဲ့ hardware volume ခလုတ်နဲ့ ချိန်ပါ။
+**မူရင်းအသံအတိုင်း (bit-transparent) ဖွင့်တဲ့ပုံစံ:** အသံကို float32 အတိုင်း (16-bit ပြောင်းလဲမှုမရှိဘဲ) ပို့တယ်၊ phone မှာ gain = 1.0၊ limiter ကို ပိတ်ထားတယ် (WaveShaper curve = null)၊ ဆက်တိုက် batch တွေကို fade မပါဘဲ ဆက်စေတယ်။ Mac speaker ဘက်လည်း sample တစ်ခုချင်းစီကို ပြောင်းလဲမှုမရှိဘဲ (interpolation/filter မရှိဘဲ) ဖွင့်တယ်။ ဒါကြောင့် ကြားရတဲ့အသံက မူရင်းသီချင်းနဲ့ တူတယ်။
+
+**Volume:** အားလုံး **အများဆုံး 100%** သာ ဖြစ်တယ် (trim, master, Mac gain အားလုံး 0–100%) — 100% ကျော် တင်လို့မရအောင် ကန့်သတ်ထားတယ်၊ ကျော်ရင် အသံ စုတ်ပြဲပြီး "radio fx" လို ဖြစ်လို့ပါ။ 100% အောက် (ဥပမာ 70%) ဆိုတာ မူရင်းအသံကို အေးဆေးချလိုက်တာပဲ (သံစဉ် မပြောင်းဘူး)။ device ကို ပိုကျယ်ချင်ရင် စက်ရဲ့ hardware volume ခလုတ်နဲ့ တင်ပါ။
 
 **Script ကနေ ချိန်ချင်ရင်:** `POST /api/volume` — `{"ip":"192.168.1.50","value":0.6}`, `{"ip":"mac","value":1.0}`, `{"master":0.8}`, `{"mute":"all","muted":true}`, `{"solo":"192.168.1.50"}`
 

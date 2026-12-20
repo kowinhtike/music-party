@@ -70,7 +70,9 @@ class Client:
 
 
 class Hub:
-    MAX_EFFECTIVE = 4.0
+    # Never above 1.0: the phone must stay bit-transparent (gain 1.0 bypasses the
+    # limiter). Anything > 1.0 only saturates the waveform ("radio fx").
+    MAX_EFFECTIVE = 1.0
 
     def __init__(self, engine: AudioEngine) -> None:
         self.engine = engine
@@ -78,14 +80,14 @@ class Hub:
         self.loop: asyncio.AbstractEventLoop | None = None
         self._started = False
         vols = self._load_volumes()
-        self.master: float = max(0.0, min(2.0, float(vols.pop("__master__", 1.0))))
+        self.master: float = max(0.0, min(1.0, float(vols.pop("__master__", 1.0))))
         self.volumes: dict[str, float] = vols
 
     @staticmethod
     def _load_volumes() -> dict[str, float]:
         try:
             raw = json.loads(VOLUME_FILE.read_text())
-            return {str(k): max(0.0, min(2.0, float(v))) for k, v in raw.items()}
+            return {str(k): max(0.0, min(1.0, float(v))) for k, v in raw.items()}
         except Exception:
             return {}
 
@@ -152,7 +154,7 @@ class Hub:
 
     def set_volume(self, target: str | None, value: float) -> float:
         """Set one device's trim (by IP) or every device's trim when target is None."""
-        value = max(0.0, min(2.0, float(value)))
+        value = max(0.0, min(1.0, float(value)))
 
         def _apply() -> None:
             changed = False
@@ -173,7 +175,7 @@ class Hub:
 
     def set_master(self, value: float) -> float:
         """Scale every device together without touching their relative trims."""
-        value = max(0.0, min(2.0, float(value)))
+        value = max(0.0, min(1.0, float(value)))
         self.master = value
 
         def _apply() -> None:
@@ -292,7 +294,7 @@ def create_app(engine: AudioEngine, phone_url: str = "", admin: bool = True) -> 
         if target in (None, "", "*", "all"):
             target = None
         if target in ("mac", "__mac__", "speaker"):
-            engine.set_gain(max(0.0, min(2.0, value)))
+            engine.set_gain(max(0.0, min(1.0, value)))
             return JSONResponse({"ok": True, "ip": "mac", "value": value})
         applied = hub.set_volume(target, value)
         return JSONResponse({"ok": True, "ip": target or "all", "value": applied})

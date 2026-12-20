@@ -7,11 +7,12 @@
 // stable affine anchor (setAnchor / ctxTimeForHost). Audio graph:
 //   [worklet or AudioBufferSourceNode] -> gain (localVol * remoteVol)
 //     -> WaveShaper soft limiter -> destination
-// The limiter is BYPASSED (curve = null) while the total gain is <= 1.0 so the
-// phone reproduces the original signal untouched. It only engages above 100%
-// (where the output would otherwise hard-clip) and only catches peaks above
-// 0.95. Driving it with gain 1.5-2.0 (trim x master) saturates the whole
-// waveform -> "radio fx" sound; keep effective gain <= 1.0 for clean audio.
+// BIT-TRANSPARENT BY DESIGN: PCM arrives as float32 (no 16-bit quantisation),
+// the gain node is 1.0, the WaveShaper limiter is BYPASSED (curve = null), and
+// consecutive batches are scheduled without edge fades. The server caps every
+// gain at 1.0, so the shaper is only a safety net if a curve is ever set.
+// 1 ms fades are applied ONLY where a real discontinuity exists (first batch,
+// gap flush, late start) so boundaries between contiguous batches stay exact.
 // Telemetry goes back to the server via sendStats() (see AGENTS.md §5, §8).
 // When changing anything here, bump `ver` below AND the ?v= query in index.html.
 const $ = (id) => document.getElementById(id);
@@ -45,6 +46,7 @@ const state = {
   fullFlushes: 0,
   anchor: null, // stable hostMs -> AudioContext-time mapping
   batch: null,
+  lastBatchEnd: null, // ctx time where the last scheduled batch ends (null = discontinuity)
   lastChunkAt: 0,
   lastStatsAt: 0,
   error: "",
@@ -69,7 +71,7 @@ function sendStats() {
     state.ws.send(
       JSON.stringify({
         type: "stats",
-        ver: "v12",
+        ver: "v13",
         ctxState: state.ctx ? state.ctx.state : "none",
         sr: state.ctx ? state.ctx.sampleRate : 0,
         vis: document.hidden ? 1 : 0,
@@ -183,7 +185,7 @@ async function start() {
 
     const useWorklet = !!(ctx.audioWorklet && ctx.audioWorklet.addModule);
     if (useWorklet) {
-      await ctx.audioWorklet.addModule("/worklet.js");
+      await ctx.audioWorklet.addModule("/worklet.js?v=13");
       const node = new AudioWorkletNode(ctx, "party-player", {
         numberOfInputs: 0,
         numberOfOutputs: 1,
@@ -337,7 +339,7 @@ function queueBuffer(pcm, frames, playoutHost, playAt) {
     // turn into a cascade of tiny, already-late batches (one click each).
     if (Math.abs(playoutHost - expectHost) > 6) {
       state.gapFlushes++;
-      flushBatch();
+      flushBatch(true);
     }
   }
   if (!state.batch) state.batch = { startHost: playoutHost, startAt: playAt, frames: 0, parts: [] };
@@ -345,11 +347,14 @@ function queueBuffer(pcm, frames, playoutHost, playAt) {
   state.batch.frames += frames;
   if (state.batch.frames >= BATCH_FRAMES) {
     state.fullFlushes++;
-    flushBatch();
+    flushBatch(false);
   }
 }
 
-function flushBatch() {
+// `broken` = the stream is known to stop/discontinue after this batch (gap or
+// timeout flush) -> fade out. Normal full batches continue seamlessly into the
+// next batch and get NO fades, so the samples reach the speakers untouched.
+function flushBatch(broken) {
   const b = state.batch;
   state.batch = null;
   if (!b || !state.ctx) return;
@@ -360,6 +365,7 @@ function flushBatch() {
   const dur = total / 48000;
   if (b.startAt + dur < now) {
     state.late++;
+    state.lastBatchEnd = null;
     return;
   }
   const buf = ctx.createBuffer(2, total, 48000);
@@ -369,25 +375,35 @@ function flushBatch() {
   for (const part of b.parts) {
     const p = part.pcm;
     for (let i = 0; i < part.frames; i++) {
-      l[off + i] = p[2 * i] / 32768;
-      r[off + i] = p[2 * i + 1] / 32768;
+      l[off + i] = p[2 * i];
+      r[off + i] = p[2 * i + 1];
     }
     off += part.frames;
   }
-  // 1 ms fade at both batch edges so a boundary between two AudioBufferSource-
-  // Nodes never produces a step click ("bick").
-  const FADE = 48;
-  if (total > 2 * FADE) {
-    for (let i = 0; i < FADE; i++) {
-      const g = i / FADE;
-      l[i] *= g;
-      r[i] *= g;
-      l[total - 1 - i] *= g;
-      r[total - 1 - i] *= g;
-    }
-  }
   const when = Math.max(b.startAt, now + 0.005);
   const skip = Math.min(Math.max(0, when - b.startAt), dur);
+  // Contiguous with the previous batch (sample-accurate start, nothing skipped)?
+  const contiguous =
+    skip === 0 && state.lastBatchEnd !== null && Math.abs(b.startAt - state.lastBatchEnd) < 0.5 / 48000;
+  // 1 ms fade only at real discontinuities, so boundaries between contiguous
+  // batches never produce a step click ("bick") AND never dip the waveform.
+  const FADE = 48;
+  if (total > 2 * FADE) {
+    if (!contiguous) {
+      for (let i = 0; i < FADE; i++) {
+        const g = i / FADE;
+        l[i] *= g;
+        r[i] *= g;
+      }
+    }
+    if (broken) {
+      for (let i = 0; i < FADE; i++) {
+        const g = i / FADE;
+        l[total - 1 - i] *= g;
+        r[total - 1 - i] *= g;
+      }
+    }
+  }
   const src = ctx.createBufferSource();
   src.buffer = buf;
   src.connect(state.gain);
@@ -399,6 +415,7 @@ function flushBatch() {
       /* already gone */
     }
   };
+  state.lastBatchEnd = b.startAt + dur;
   state.played += Math.round(total / 480);
 }
 
@@ -408,7 +425,7 @@ function maybeFlush() {
   // remainder is dropped cleanly instead of piling up.
   if (b && state.ctx && state.ctx.currentTime > b.startAt + 0.2) {
     state.timeFlushes++;
-    flushBatch();
+    flushBatch(true);
   }
 }
 
@@ -417,7 +434,7 @@ function onAudio(buf) {
   const dv = new DataView(buf);
   const frames = dv.getUint32(4, true);
   const playoutHost = dv.getFloat64(8, true);
-  const pcm = new Int16Array(buf, 16, frames * 2);
+  const pcm = new Float32Array(buf, 16, frames * 2); // lossless float32 stereo
   const playAt = ctxTimeForHost(playoutHost) + state.calibMs / 1000;
   state.chunks++;
   state.lastChunkAt = Date.now();

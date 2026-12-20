@@ -21,11 +21,33 @@ def build_admin(engine: AudioEngine, hub: Hub, phone_url: str = "") -> gr.Blocks
         s = engine.snapshot()
         play_state = "muted" if s["muted"] else f"on · volume {int(round(s['gain'] * 100))}%"
         in_note = " (mono → stereo)" if s.get("input_channels") == 1 else ""
+        mix_line = ""
+        if s["source"] == "mix":
+            mix_line = (
+                f"**Mix (karaoke)** · {s['input']} + 🎤 {s.get('mic_input', '')}"
+                f"  ·  mic underruns {s.get('mix_underruns', 0)} / drops {s.get('mix_drops', 0)}"
+            )
+        fx = s.get("mic_fx", {})
+        fx_active = (
+            abs(fx.get("gain", 1.0) - 1.0) > 1e-6
+            or fx.get("bass_db", 0.0) != 0.0
+            or fx.get("treble_db", 0.0) != 0.0
+            or fx.get("echo_level", 0.0) > 0.0
+        )
+        fx_line = ""
+        if fx_active:
+            fx_line = (
+                f"**Mic FX** · gain {fx['gain'] * 100:.0f}% · bass {fx['bass_db']:+.0f} dB · "
+                f"treble {fx['treble_db']:+.0f} dB · echo {fx['echo_level'] * 100:.0f}% "
+                f"@{fx['echo_delay_ms']:.0f} ms (repeat {fx['echo_feedback'] * 100:.0f}%)"
+            )
         return "\n".join(
             [
                 "### Status",
                 "",
                 f"**Source** · `{s['source']}` → {s['input']}{in_note}",
+                *([mix_line] if mix_line else []),
+                *([fx_line] if fx_line else []),
                 f"**Output** · {s['output']}",
                 f"**Global delay L** · {s['delay_ms']:.0f} ms",
                 f"**Mac path delay** · {s['target_fill_ms']:.1f} ms (output latency {s['mac_latency_ms']:.1f} ms)",
@@ -199,6 +221,8 @@ def build_admin(engine: AudioEngine, hub: Hub, phone_url: str = "") -> gr.Blocks
             return f"**Source error:** {exc}\n\n" + status_md(), gr.update()
         if src == "tone":
             return status_md(), gr.update(value=None, interactive=False)
+        if src == "mix":
+            return status_md(), gr.update(value=engine.mic_name, interactive=True)
         return status_md(), gr.update(value=engine.input_name, interactive=True)
 
     def on_input(name: str | None) -> str:
@@ -209,6 +233,30 @@ def build_admin(engine: AudioEngine, hub: Hub, phone_url: str = "") -> gr.Blocks
         except Exception as exc:
             return f"**Input error:** {exc}\n\n" + status_md()
         return status_md()
+
+    def on_fx(**kw):
+        engine.set_mic_fx(**kw)
+        return status_md()
+
+    FX_PRESETS = {
+        "flat": dict(gain=1.0, bass_db=0.0, treble_db=0.0, echo_level=0.0, echo_delay_ms=180.0, echo_feedback=0.35),
+        "karaoke": dict(gain=1.1, bass_db=2.0, treble_db=1.0, echo_level=0.35, echo_delay_ms=160.0, echo_feedback=0.4),
+        "deep": dict(gain=1.0, bass_db=0.0, treble_db=0.0, echo_level=0.55, echo_delay_ms=260.0, echo_feedback=0.55),
+        "bass": dict(gain=1.0, bass_db=6.0, treble_db=1.0, echo_level=0.25, echo_delay_ms=180.0, echo_feedback=0.35),
+    }
+
+    def on_fx_preset(name: str):
+        engine.set_mic_fx(**FX_PRESETS[name])
+        f = engine.mic_fx
+        return (
+            status_md(),
+            gr.update(value=f["gain"] * 100.0),
+            gr.update(value=f["bass_db"]),
+            gr.update(value=f["treble_db"]),
+            gr.update(value=f["echo_level"] * 100.0),
+            gr.update(value=f["echo_delay_ms"]),
+            gr.update(value=f["echo_feedback"] * 100.0),
+        )
 
     # ----------------------------------------------------------------------- ui
     with gr.Blocks(title="Music Party · Control") as demo:
@@ -244,14 +292,25 @@ def build_admin(engine: AudioEngine, hub: Hub, phone_url: str = "") -> gr.Blocks
                     allow_custom_value=True,
                 )
                 src = gr.Radio(
-                    choices=["blackhole", "mic", "tone"],
+                    choices=[
+                        ("BlackHole — system audio only", "blackhole"),
+                        ("Microphone only", "mic"),
+                        ("Mix — BlackHole + microphone (karaoke 🎤)", "mix"),
+                        ("Test tone", "tone"),
+                    ],
                     value=engine.source,
                     label="Audio source",
                 )
                 inp = gr.Dropdown(
                     choices=devices.input_names(),
-                    value=None if engine.source == "tone" else engine.input_name,
-                    label="Input device",
+                    value=(
+                        None
+                        if engine.source == "tone"
+                        else engine.mic_name
+                        if engine.source == "mix"
+                        else engine.input_name
+                    ),
+                    label="Microphone / input device (used by Mic and Mix)",
                     interactive=engine.source != "tone",
                 )
 
@@ -259,11 +318,11 @@ def build_admin(engine: AudioEngine, hub: Hub, phone_url: str = "") -> gr.Blocks
         with gr.Row():
             master = gr.Slider(
                 minimum=0,
-                maximum=200,
+                maximum=100,
                 value=hub.master * 100.0,
                 step=5,
                 label="Master volume (%)",
-                info="Scales every device together — the balance between devices is kept.",
+                info="Scales every device together (max 100% — above that would distort). Balance is kept.",
                 scale=3,
             )
             mute_all_btn = gr.Button("Mute all", variant="secondary", scale=1, min_width=110)
@@ -283,7 +342,7 @@ def build_admin(engine: AudioEngine, hub: Hub, phone_url: str = "") -> gr.Blocks
                     gr.Markdown(device_caption(ip, muted), scale=2, min_width=220)
                     sl = gr.Slider(
                         minimum=0,
-                        maximum=200,
+                        maximum=100,
                         value=device_volume(ip),
                         step=5,
                         label=f"Volume % · {'Mac speaker' if ip == MAC_KEY else ip}",
@@ -307,6 +366,33 @@ def build_admin(engine: AudioEngine, hub: Hub, phone_url: str = "") -> gr.Blocks
 
         status = gr.Markdown(value=status_md())
         clients = gr.Markdown(value=clients_md())
+
+        fx0 = engine.mic_fx
+        gr.Markdown("### Microphone FX — sound-card style (active in **Mic** and **Mix** mode)")
+        with gr.Row():
+            fx_gain = gr.Slider(0, 200, fx0["gain"] * 100.0, step=5, label="Mic volume (%)")
+            fx_bass = gr.Slider(-12, 12, fx0["bass_db"], step=1, label="Bass (dB)")
+            fx_treble = gr.Slider(-12, 12, fx0["treble_db"], step=1, label="Treble (dB)")
+        with gr.Row():
+            fx_echo = gr.Slider(0, 100, fx0["echo_level"] * 100.0, step=5, label="Echo level (%)")
+            fx_delay = gr.Slider(60, 400, fx0["echo_delay_ms"], step=10, label="Echo delay (ms)")
+            fx_fb = gr.Slider(0, 80, fx0["echo_feedback"] * 100.0, step=5, label="Echo repeat (%)")
+        with gr.Row():
+            fx_flat_btn = gr.Button("Flat (off)")
+            fx_karaoke_btn = gr.Button("Karaoke echo", variant="primary")
+            fx_deep_btn = gr.Button("Deep echo")
+            fx_bass_btn = gr.Button("Bass boost")
+        fx_gain.input(lambda v: on_fx(gain=float(v) / 100.0), inputs=fx_gain, outputs=status)
+        fx_bass.input(lambda v: on_fx(bass_db=float(v)), inputs=fx_bass, outputs=status)
+        fx_treble.input(lambda v: on_fx(treble_db=float(v)), inputs=fx_treble, outputs=status)
+        fx_echo.input(lambda v: on_fx(echo_level=float(v) / 100.0), inputs=fx_echo, outputs=status)
+        fx_delay.input(lambda v: on_fx(echo_delay_ms=float(v)), inputs=fx_delay, outputs=status)
+        fx_fb.input(lambda v: on_fx(echo_feedback=float(v) / 100.0), inputs=fx_fb, outputs=status)
+        fx_outputs = [status, fx_gain, fx_bass, fx_treble, fx_echo, fx_delay, fx_fb]
+        fx_flat_btn.click(lambda: on_fx_preset("flat"), outputs=fx_outputs)
+        fx_karaoke_btn.click(lambda: on_fx_preset("karaoke"), outputs=fx_outputs)
+        fx_deep_btn.click(lambda: on_fx_preset("deep"), outputs=fx_outputs)
+        fx_bass_btn.click(lambda: on_fx_preset("bass"), outputs=fx_outputs)
 
         timer = gr.Timer(1.0)
         timer.tick(refresh, outputs=[status, clients, dev_state])

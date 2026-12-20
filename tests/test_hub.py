@@ -40,34 +40,35 @@ class HubVolumeTest(unittest.TestCase):
         self.assertEqual(list(self.a.ctrl), [])  # nothing pushed when no saved trim and master = 1
 
     def test_trim_is_sent_and_persisted(self):
-        self.hub.set_volume("10.0.0.1", 1.5)
-        self.assertEqual(self.a.volume, 1.5)
-        self.assertEqual(self.last_volume(self.a), 1.5)
+        self.hub.set_volume("10.0.0.1", 0.75)
+        self.assertEqual(self.a.volume, 0.75)
+        self.assertEqual(self.last_volume(self.a), 0.75)
         self.assertEqual(list(self.b.ctrl), [])
         saved = json.loads(self.vol_file.read_text())
-        self.assertEqual(saved["10.0.0.1"], 1.5)
+        self.assertEqual(saved["10.0.0.1"], 0.75)
 
-    def test_trim_is_clamped(self):
+    def test_trim_and_master_are_clamped_to_unity(self):
+        # > 1.0 would drive the phone limiter and colour the sound ("radio fx"),
+        # so trims, master and effective gain are capped at 100 %.
         self.hub.set_volume("10.0.0.1", 9.0)
-        self.assertEqual(self.a.volume, 2.0)
+        self.assertEqual(self.a.volume, 1.0)
+        self.assertEqual(self.hub.set_master(2.0), 1.0)
+        self.assertEqual(self.hub.master, 1.0)
+        self.assertEqual(self.hub._effective(self.a), Hub.MAX_EFFECTIVE)
+        self.assertEqual(Hub.MAX_EFFECTIVE, 1.0)
 
     def test_master_scales_all_and_keeps_balance(self):
-        self.hub.set_volume("10.0.0.1", 2.0)
-        self.hub.set_volume("10.0.0.2", 1.0)
+        self.hub.set_volume("10.0.0.1", 1.0)
+        self.hub.set_volume("10.0.0.2", 0.8)
         self.hub.set_master(0.5)
-        self.assertEqual(self.a.volume, 2.0)  # trims untouched
-        self.assertEqual(self.b.volume, 1.0)
-        self.assertEqual(self.last_volume(self.a), 1.0)
-        self.assertEqual(self.last_volume(self.b), 0.5)
+        self.assertEqual(self.a.volume, 1.0)  # trims untouched
+        self.assertEqual(self.b.volume, 0.8)
+        self.assertEqual(self.last_volume(self.a), 0.5)
+        self.assertEqual(self.last_volume(self.b), 0.4)
         self.assertEqual(json.loads(self.vol_file.read_text())["__master__"], 0.5)
 
-    def test_effective_is_capped(self):
-        self.hub.set_volume("10.0.0.1", 2.0)
-        self.hub.set_master(2.0)
-        self.assertEqual(self.hub._effective(self.a), Hub.MAX_EFFECTIVE)
-
     def test_mute_one_and_all(self):
-        self.hub.set_volume("10.0.0.1", 1.5)
+        self.hub.set_volume("10.0.0.1", 0.75)
         self.hub.set_muted("10.0.0.1", True)
         self.assertTrue(self.a.muted)
         self.assertEqual(self.last_volume(self.a), 0.0)
@@ -76,34 +77,34 @@ class HubVolumeTest(unittest.TestCase):
         self.assertTrue(self.b.muted)
         self.hub.set_muted(None, False)
         self.assertFalse(self.a.muted)
-        self.assertEqual(self.last_volume(self.a), 1.5)  # trim restored
+        self.assertEqual(self.last_volume(self.a), 0.75)  # trim restored
 
     def test_solo_mutes_everyone_else(self):
-        self.hub.set_volume("10.0.0.2", 1.2)
+        self.hub.set_volume("10.0.0.2", 0.8)
         self.hub.solo("10.0.0.2")
         self.assertTrue(self.a.muted)
         self.assertFalse(self.b.muted)
-        self.assertEqual(self.last_volume(self.b), 1.2)
+        self.assertEqual(self.last_volume(self.b), 0.8)
         self.assertEqual(self.last_volume(self.a), 0.0)
 
     def test_persistence_and_reattach(self):
-        self.hub.set_volume("10.0.0.1", 1.6)
+        self.hub.set_volume("10.0.0.1", 0.8)
         self.hub.set_master(0.5)
         hub2 = Hub(DummyEngine())
         self.assertEqual(hub2.master, 0.5)
-        self.assertEqual(hub2.volumes["10.0.0.1"], 1.6)
+        self.assertEqual(hub2.volumes["10.0.0.1"], 0.8)
         c = Client(ip="10.0.0.1")
         hub2.attach(c)
-        self.assertEqual(c.volume, 1.6)
-        self.assertEqual(json.loads(c.ctrl[-1])["value"], 0.8)  # trim × master pushed on connect
+        self.assertEqual(c.volume, 0.8)
+        self.assertEqual(json.loads(c.ctrl[-1])["value"], 0.4)  # trim × master pushed on connect
 
     def test_client_rows_expose_volume_state(self):
-        self.hub.set_volume("10.0.0.1", 2.0)
+        self.hub.set_volume("10.0.0.1", 1.0)
         self.hub.set_master(0.5)
         self.hub.set_muted("10.0.0.2", True)
         rows = {r["ip"]: r for r in self.hub.client_rows()}
-        self.assertEqual(rows["10.0.0.1"]["volume"], 2.0)
-        self.assertEqual(rows["10.0.0.1"]["effective"], 1.0)
+        self.assertEqual(rows["10.0.0.1"]["volume"], 1.0)
+        self.assertEqual(rows["10.0.0.1"]["effective"], 0.5)
         self.assertFalse(rows["10.0.0.1"]["muted"])
         self.assertTrue(rows["10.0.0.2"]["muted"])
         self.assertEqual(rows["10.0.0.2"]["effective"], 0.0)
@@ -178,7 +179,7 @@ class ApiTest(unittest.TestCase):
         self.client.post("/api/volume", json={"solo": "10.0.0.9"})
         self.assertFalse(c.muted)
         self.client.post("/api/volume", json={"ip": "mac", "value": 1.5})
-        self.assertEqual(self.engine.gain, 1.5)
+        self.assertEqual(self.engine.gain, 1.0)  # clamped: never above unity
         r = self.client.post("/api/volume", json={"ip": "10.0.0.9", "value": "loud"})
         self.assertEqual(r.status_code, 400)
         rows = self.client.get("/api/status").json()["client_rows"]

@@ -56,6 +56,15 @@ whose name contains "speaker" and skips virtual ones).
   `mac_delay_ms = max(20, L - mac_latency_ms)`. A slow PI controller
   (`corr = clamp(err / (target*20), ±0.01)`) absorbs clock drift.
   So the speaker is also at `t + L` (minus its own output latency).
+- **Mac read is transparent (windowed-sinc)**: the callback reads the ring at the
+  fractional `playhead` with a 48-tap Blackman-windowed sinc
+  (`SINC_HALF = 24`, `_read_resampled`). At integer playhead the weights collapse
+  to a unit impulse → **bit-exact source samples**; for the tiny drift ratio
+  (`|corr| ≤ 1 %`, typically ~0.15 % ≈ 2.5 cents) the response is flat within
+  0.05 dB up to 16 kHz (unit test `test_resampler_is_flat_across_audible_band`).
+  Do **not** go back to linear interpolation (audibly dulls highs: −2.6 dB @
+  10 kHz, −7.7 dB @ 16 kHz) and do **not** use whole-sample drop/repeat slips
+  (at 0.15 % drift that is ~70 clicks/s → gritty "radio" texture).
 - **Timeline re-anchor**: `anchor_ms` is only valid while capture runs
   continuously. After an input switch, pause, or restart, wall time advances
   while `total_written` does not, so the stamped `playout_ms` drifts into the
@@ -125,13 +134,14 @@ pyproject.toml    package metadata + ruff config
 
 Server → client:
 - **Binary chunk**: 16-byte header `struct "<IId"` = `seq:uint32, frames:uint32,
-  playout_ms:float64` (little-endian), followed by `frames * 2` int16 LE samples
-  (L,R interleaved). `frames` is normally 480.
+  playout_ms:float64` (little-endian), followed by `frames * 2` **float32 LE**
+  samples (L,R interleaved) — raw lossless float, no quantisation. `frames` is
+  normally 480. (v13+; older clients expected int16.)
 - **Text JSON**:
   - `{"type":"pong","id":..,"t0":client perf ms,"t1":server recv ms,"t2":server send ms}`
-  - `{"type":"volume","value":<0..4>}` — the **effective** multiplier the phone
+  - `{"type":"volume","value":<0..1>}` — the **effective** multiplier the phone
     should apply (`gain = localVol * value`; 0 means muted). Server computes
-    `effective = 0 if muted else min(4, trim * master)`; the phone does not know
+    `effective = 0 if muted else min(1, trim * master)`; the phone does not know
     about trims, master or mute separately.
 
 Client → server (text JSON):
@@ -152,32 +162,67 @@ Client → server (text JSON):
   client_gain, played, late, rtt_ms, lead_ms, chunks, batches, gap, time, full,
   min_lead, win_min, volume (trim), muted, effective`.
 - `POST /api/volume` body forms (first matching key wins):
-  - `{"master": 0.8}` → `Hub.set_master` (0..2)
+  - `{"master": 0.8}` → `Hub.set_master` (0..1)
   - `{"solo": "<ip>"}` → `Hub.solo`
   - `{"mute": "<ip>"|"all", "muted": true|false}` → `Hub.set_muted`
-  - `{"ip": "<ip>"|"all"|"mac"|"__mac__"|"speaker", "value": 0..2}` → device trim,
+  - `{"ip": "<ip>"|"all"|"mac"|"__mac__"|"speaker", "value": 0..1}` → device trim,
     or Mac speaker gain (`engine.set_gain`)
 
 ## 7. Volume model (important)
 
-- Each connected device has a persisted **trim** `Client.volume` (0..2), keyed by
+- Each connected device has a persisted **trim** `Client.volume` (0..1), keyed by
   client IP in `data/volumes.json`. Mutes are **not** persisted (reset on restart).
-- `Hub.master` (0..2, persisted as `"__master__"` in the same file) scales every
+- `Hub.master` (0..1, persisted as `"__master__"` in the same file) scales every
   device equally, preserving relative balance: `effective = trim * master`.
 - `Client.muted` (set by Mute / Solo / Mute all) forces `effective = 0`.
 - On connect, `Hub.attach` restores the saved trim and pushes the effective value.
 - The phone additionally multiplies by its own local slider (localStorage `mp.vol`,
   0..1; a stored 0 is reset to 1 on load). Total phone gain = `local * effective`.
-- **Limiter is a safety net, not an effect.** On the phone the WaveShaper is
-  bypassed (`curve = null`) while total gain ≤ 1.0 → output is bit-transparent
-  apart from the 1 ms batch-edge fades. It only engages above 1.0 with a tanh
-  knee at 0.95 (ceiling ±1.0). On the Mac, `audio_engine.soft_limit()` runs only
-  when `engine.gain != 1.0` and only touches samples above `SOFT_KNEE = 0.95`.
-  Rule of thumb: `effective = trim * master ≤ 1.0` = original sound; driving
-  devices at 1.3–2.0 saturates the waveform and sounds like "radio fx" (harsh,
-  compressed). Boost quiet devices with their hardware volume keys, not gain.
-  The trims in `data/volumes.json` were normalised (max 1.0, master 1.0) after
-  the "radio fx" report.
+- **Everything is capped at 1.0 — the system is bit-transparent by design.**
+  `Hub.MAX_EFFECTIVE = 1.0`, trims/master/engine gain are clamped to 0..1
+  (admin sliders are 0–100 %). The user's requirement: "the sound must be
+  identical to the original". Do not raise these caps again — > 1.0 saturates
+  the waveform and sounds like "radio fx" (harsh, compressed).
+  - Phone: PCM is float32 end-to-end (no 16-bit quantisation), gain node = 1.0,
+    WaveShaper bypassed (`curve = null` in `applyGain()`), contiguous batches
+    have **no fades**. Samples reach the speaker unmodified.
+  - Mac: `_output_cb` reads **whole samples only** (no interpolation, no
+    filtering) — see §3. `soft_limit()` (`SOFT_KNEE = 0.95`) is a dormant safety
+    net that only runs when `engine.gain != 1.0` (impossible for in-range input
+    now that gain ≤ 1.0).
+  - To make a quiet device louder, use its hardware volume keys, not digital
+    gain. Lowering a trim below 100 % is still linear (same sound, quieter).
+
+## 7b. Mix mode (karaoke) and microphone FX
+
+- `source = "mix"` captures **BlackHole + microphone simultaneously** and sums
+  them 1:1 into the ring. `engine.input_index/input_name` = primary (BlackHole),
+  `engine.mic_index/mic_name` = microphone (`None` = system default input).
+  `set_source("mix", mic_name)` switches the mic; `set_source("mic", name)` uses
+  the mic alone; `"tone"` disables it.
+- **Burst-tolerant FIFO (`_sec_buf`, `_sec_target = block * 10`)**: BlackHole on
+  macOS delivers its audio in ~85 ms bursts (4096-frame device buffer → 8–9
+  callbacks back-to-back), while the mic arrives smoothly (2 blocks / 20 ms).
+  The mic callback appends blocks to `_sec_buf`; the primary callback
+  (`_mix_in`) drains exactly one block per primary block. The FIFO must hold one
+  full burst (10 blocks = 100 ms) *before* the burst arrives, so the mic is
+  started first and `_start_input` sleeps 0.15 s to pre-fill it. Occupancy above
+  target is clock drift: excess ≤ 480 samples is removed at the quietest
+  transition of the block, larger surplus (startup) is discarded from the front.
+  Empty FIFO → zeros + `stats.mix_underruns`. Healthy mix: `mix_underruns` and
+  `mix_drops` frozen after startup, `chunks` ≈ 100/s. A target below one burst
+  (e.g. 8 blocks) causes sawtooth underrun/drop cycles and choppy mic audio.
+- **Mic FX chain (`_process_mic`, `engine.mic_fx`, `set_mic_fx(**kw)`)**:
+  applied to the microphone signal in `mic` and `mix` modes (not to BlackHole):
+  `gain` 0..2 → `bass_db` ±12 (first-order low shelf ~180 Hz) → `treble_db` ±12
+  (high shelf ~3.5 kHz) → `echo_level` 0..1 wet, `echo_delay_ms` 60..400,
+  `echo_feedback` 0..0.8 (feedback delay line `_echo_buf`). Neutral settings
+  (gain 1, 0 dB, echo 0) return the block untouched. Mic peaks > 1.0 are
+  soft-limited. Snapshot exposes `mic_fx`. Admin UI section "Microphone FX" has
+  6 sliders + presets Flat / Karaoke echo / Deep echo / Bass boost
+  (`on_fx_preset`); Gradio auto-names the slider endpoints `/lambda`…`/lambda_5`
+  and presets `/lambda_6`..`/lambda_9` (order: flat, karaoke, deep, bass).
+- Status shows `Mix (karaoke) · BlackHole 2ch + 🎤 <mic>` and the mic FX line.
 
 ## 8. Browser client (`web/app.js`) — what to know before editing
 
@@ -189,13 +234,20 @@ Client → server (text JSON):
 - Buffers mode: `queueBuffer()` accumulates into `state.batch` and flushes only
   when `frames >= BATCH_FRAMES (4800 = 100 ms)` or when the incoming `playoutHost`
   jumps by > 6 ms from the batch's expected continuation (a real source
-  discontinuity). `flushBatch()` drops the batch as `late` if its start already
-  passed, otherwise creates one AudioBuffer, applies a 1 ms (48-frame) fade at
-  both edges (prevents boundary clicks) and starts it at `startAt` (with `skip`
-  if slightly late). `maybeFlush()` (every 50 ms) only flushes a stale partial
-  batch once `ctx.currentTime > startAt + 0.2`. **Never** add time-based early
-  flushes in `queueBuffer`: after a stall it turns into a cascade of tiny late
-  batches (one click each).
+  discontinuity). `flushBatch(broken)` drops the batch as `late` if its start
+  already passed, otherwise creates one AudioBuffer (float32 samples copied
+  verbatim), and starts it at `startAt` (with `skip` if slightly late).
+  **Fades are conditional:** `state.lastBatchEnd` records where the previous
+  batch ends; a batch whose `startAt` is within half a sample of it and has no
+  `skip` is *contiguous* → **no fade in**; a normal full flush (`broken=false`)
+  gets **no fade out**. A 1 ms (48-frame) fade is applied only at real
+  discontinuities: fade-in when not contiguous (first batch, gap, late start),
+  fade-out when `broken=true` (`flushBatch(true)` from a gap flush or
+  `maybeFlush`). This keeps boundary clicks away AND the waveform untouched.
+  `maybeFlush()` (every 50 ms) only flushes a stale partial batch once
+  `ctx.currentTime > startAt + 0.2`. **Never** add time-based early flushes in
+  `queueBuffer`: after a stall it turns into a cascade of tiny late batches
+  (one click each).
 - Telemetry counters: `batches` (≈ chunks/10), `gap` (discontinuity flushes),
   `time` (stale partial flushes), `full` (full batches), `minLead`, `winMin`.
   Healthy device: `b ≈ ch/10`, `gap ≈ 0`, `time = 0`, `late = 0`, `min > 0`.
@@ -293,7 +345,10 @@ curl -s -X POST http://127.0.0.1:8080/api/volume -H 'Content-Type: application/j
 | Stutter / clicks every ~100 ms | per-chunk AudioBufferSourceNode (100/s) | batching 4800 frames |
 | "bick bick" ticks | `getOutputTimestamp()` read per chunk → jitter | single affine anchor |
 | Cascade of late batches after a stall | time-based early flush | flush only on full batch or real gap; `maybeFlush` after startAt+0.2 |
-| Batch boundary click | step between buffers | 1 ms fade in/out in `flushBatch` |
+| Batch boundary click | step between buffers | 1 ms fade only at non-contiguous starts / broken ends (`flushBatch`) |
+| Mic choppy / dropped in Mix | FIFO target smaller than a BlackHole burst | `_sec_target = block * 10`, mic stream started first + 0.15 s pre-fill |
+| "Radio fx" on phones | effective gain > 1.0 into tanh limiter | all gains capped at 1.0; limiter bypassed (`curve = null`) |
+| "Muffled" Mac sound | linear interpolation resampling | 48-tap windowed-sinc `_read_resampled` |
 | Devices keep running old JS after reload | browser cache | `no-store` headers + `?v=N` |
 | Tablet silent | AudioContext suspended after backgrounding / local slider saved at 0 % | `ensureRunning()` + reset 0 % localVol |
 | Gradio sliders greyed out | missing `interactive=True` inside `gr.render` | explicit `interactive=True` |

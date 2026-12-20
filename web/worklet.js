@@ -1,6 +1,6 @@
 // PartyPlayer — AudioWorkletProcessor used only in secure contexts (https or
-// localhost). The main thread posts {playAt, pcm:int16[]} (playAt in
-// AudioContext seconds); process() copies samples to the output exactly when
+// localhost). The main thread posts {playAt, pcm:Float32Array} (playAt in
+// AudioContext seconds); process() copies the exact samples to the output when
 // currentTime reaches each chunk's playAt, and reports played/late counters.
 // On plain http LAN pages this file is not used (see app.js "buffers" mode).
 class PartyPlayer extends AudioWorkletProcessor {
@@ -12,8 +12,8 @@ class PartyPlayer extends AudioWorkletProcessor {
     this.lastReport = 0;
     this.port.onmessage = (e) => {
       const { playAt, pcm } = e.data;
-      const data = new Float32Array(pcm.length);
-      for (let i = 0; i < pcm.length; i++) data[i] = pcm[i] / 32768;
+      // float32 PCM is already in [-1, 1]; legacy int16 fallback kept just in case
+      const data = pcm instanceof Float32Array ? pcm : Float32Array.from(pcm, (v) => v / 32768);
       const dur = data.length / 2 / sampleRate;
       this.queue.push({ playAt, data, dur, started: false });
       if (this.queue.length > 300) this.queue.splice(0, this.queue.length - 300);

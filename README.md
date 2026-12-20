@@ -24,12 +24,15 @@ System audio ──▶ BlackHole 2ch ──▶ 48 kHz ring buffer ──▶ +L m
   - global delay slider + **Auto-tune L** (picks `L` from what devices actually report)
   - **Master volume** that scales all devices while keeping each device's balance
   - **one volume slider per device** (plus the Mac speaker), **Solo / Mute**, **Mute all**
-  - Mac speaker on/off, volume, output device, audio source (`blackhole` / `mic` / `tone`)
+  - Mac speaker on/off, volume, output device, audio source (`blackhole` / `mic` / `mix` / `tone`)
+  - Microphone FX: mic volume, Bass, Treble, Echo level / delay / repeat + presets
   - live telemetry per device: audio-context state, played/late chunks, lead, RTT, mode
-- **Transparent by default, soft limiter as a safety net** — at effective gain ≤ 100 % the phone
-  plays the source untouched; only when a device is pushed above 100 % (up to 200 %) does a
-  tanh-knee limiter catch the peaks that would otherwise hard-clip.
+- **Bit-transparent audio path** — the source is carried as raw float32 with no gain, no limiter
+  and no resampling on the phone, and whole-sample, unfiltered reads on the Mac speaker, so what
+  you hear is the original track, not a processed copy. All gains are capped at 100 %.
 - **Any input works** — BlackHole, a stereo interface, or a mono microphone (external USB mic, built-in mic): mono inputs are duplicated to stereo automatically.
+- **Karaoke Mix** — capture **BlackHole (system audio) and a microphone at the same time** and sum them, so you can sing over the music on every phone.
+- **Sound-card style Mic FX** — mic volume, Bass (±12 dB), Treble (±12 dB), Echo level / delay / repeat, with one-click presets (Flat, Karaoke echo, Deep echo, Bass boost).
 - **Simple HTTP API** for scripting (`GET /api/status`, `POST /api/volume`).
 - Single Python process, vanilla JS frontend, no build step.
 
@@ -103,7 +106,7 @@ the screen on. Use **Sync offset** (±100 ms) if a particular device is consiste
 | **Global delay L (ms)** | 0–1500 ms; speaker and phones all move to `t + L` |
 | **Auto-tune L** | picks `L` from the minimum playout lead each device reports over 2 s windows (250 ms headroom kept for the tightest device) |
 | **Master volume (%)** | scales every device together — per-device balance is preserved |
-| **Device volume — one slider per device** | Mac speaker + one slider per connected device (0–200 %), applied live, saved to `data/volumes.json` |
+| **Device volume — one slider per device** | Mac speaker + one slider per connected device (0–100 %), applied live, saved to `data/volumes.json` |
 | **Mute all / Unmute all** | silence / restore every phone without touching trims |
 | **Solo / Mute** per row | let only one device play, or mute one |
 | **Play captured audio on the Mac speaker** | mute/unmute the Mac output |
@@ -115,7 +118,7 @@ the screen on. Use **Sync offset** (±100 ms) if a particular device is consiste
 curl http://127.0.0.1:8080/api/status
 
 curl -X POST http://127.0.0.1:8080/api/volume -H 'Content-Type: application/json' \
-     -d '{"ip":"192.168.1.50","value":0.6}'      # device trim (0..2), "all", or "mac"
+     -d '{"ip":"192.168.1.50","value":0.6}'      # device trim (0..1), "all", or "mac"
      -d '{"master":0.8}'                          # master fader
      -d '{"mute":"all","muted":true}'             # mute all / one ip
      -d '{"solo":"192.168.1.50"}'                 # solo one device
@@ -129,13 +132,16 @@ curl -X POST http://127.0.0.1:8080/api/volume -H 'Content-Type: application/json
    `target_fill = L − mac_output_latency`; a slow PI controller tracks clock drift. The speaker
    therefore plays at `t + L` as well.
 3. **Broadcast** — each captured block becomes one binary WebSocket frame:
-   `struct "<IId"` (`seq`, `frames`, `playout_ms`) followed by interleaved int16 stereo PCM.
+   `struct "<IId"` (`seq`, `frames`, `playout_ms`) followed by interleaved **float32** stereo PCM
+   (lossless — no quantisation, no clipping).
 4. **Playback** — the browser measures its clock offset with ping/pong (min-RTT filter), maps
    `playout_ms` through one stable affine host→AudioContext mapping and schedules the chunk.
    On HTTPS/localhost an `AudioWorklet` plays samples at the exact render time; on plain HTTP LAN
-   the client batches 100 ms into `AudioBufferSourceNode`s with 1 ms edge fades.
-5. **Mixing** — device gain = local slider × server-sent effective value
-   (`trim × master`, or 0 when muted) → soft-limiter WaveShaper → speakers.
+   the client batches 100 ms into `AudioBufferSourceNode`s; contiguous batches are butt-joined
+   without fades (fades only at real discontinuities).
+5. **Output** — device gain = local slider × server-sent effective value (`trim × master`, or 0
+   when muted), capped at 100 %. At unity gain the chain is untouched; the WaveShaper limiter
+   stays bypassed and only exists as a safety net.
 
 ## Project structure
 
